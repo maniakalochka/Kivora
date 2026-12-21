@@ -1,0 +1,1 @@
+Kivora uses asyncpg. Run uv run alembic upgrade head from the project root.

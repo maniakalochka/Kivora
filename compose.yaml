@@ -1,0 +1,70 @@
+x-backend: &backend
+  image: kivora-backend:local
+  user: "${KIVORA_UID:-10001}:${KIVORA_GID:-10001}"
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    DATABASE_URL: postgresql+asyncpg://kivora:kivora@db:5432/kivora
+  volumes:
+    - ./secrets:/app/secrets:ro
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
+x-postgres: &postgres
+  image: postgres:18-alpine
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U kivora -d $$POSTGRES_DB"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
+services:
+  db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: kivora
+      POSTGRES_USER: kivora
+      POSTGRES_PASSWORD: kivora
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+
+  migrate:
+    <<: *backend
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "kivora.worker"]
+
+  test-db:
+    <<: *postgres
+    profiles: [test]
+    environment:
+      POSTGRES_DB: kivora_test
+      POSTGRES_USER: kivora
+      POSTGRES_PASSWORD: kivora
+    ports:
+      - "127.0.0.1:55432:5432"
+    tmpfs:
+      - /var/lib/postgresql
+
+volumes:
+  pgdata:
