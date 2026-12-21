@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" type="image/svg+xml" href="/kivora.svg" />
+    <title>Kivora</title>
+    <script>
+      const theme = localStorage.getItem('kivora.theme')
+      document.documentElement.dataset.theme =
+        theme === 'dark' || theme === 'light'
+          ? theme
+          : matchMedia('(prefers-color-scheme: light)').matches
+            ? 'light'
+            : 'dark'
+    </script>
+    <style>
+      html {
+        background: #0b0f16;
+        color-scheme: dark;
+      }
+      html[data-theme='light'] {
+        background: #f6f8fc;
+        color-scheme: light;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
