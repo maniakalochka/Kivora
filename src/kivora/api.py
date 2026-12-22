@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request
@@ -14,22 +14,29 @@ from kivora.config import Settings
 from kivora.db import DB, Sessions, database
 from kivora.github import connect, webhooks
 from kivora.github.client import GitHub, GitHubError
+from kivora.infrastructure.openbao import openbao
+from kivora.secret_provider import Provider, SecretError, SecretName, SecretProvider
 from kivora.sync import api as sync_api
 
 
-def create_app(settings: Settings | None = None, sessions: Sessions | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    sessions: Sessions | None = None,
+    provider: SecretProvider | None = None,
+) -> FastAPI:
     config = settings or Settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.sessions = sessions or database(config)
-        try:
-            async with httpx.AsyncClient(timeout=20, trust_env=False) as http:
-                app.state.github = GitHub(config, http)
-                yield
-        finally:
-            if sessions is None:
-                await app.state.sessions.kw["bind"].dispose()
+        async with AsyncExitStack() as stack:
+            secrets = provider or await stack.enter_async_context(openbao(config, "api"))
+            app.state.provider = secrets
+            app.state.sessions = sessions or await stack.enter_async_context(
+                database(config, secrets, "api")
+            )
+            http = await stack.enter_async_context(httpx.AsyncClient(timeout=20, trust_env=False))
+            app.state.github = GitHub(config, http, secrets)
+            yield
 
     app = FastAPI(title="Kivora", lifespan=lifespan)
     app.state.settings = config
@@ -65,6 +72,10 @@ def create_app(settings: Settings | None = None, sessions: Sessions | None = Non
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
+    @app.exception_handler(SecretError)
+    async def secret_error(request: Request, exc: SecretError) -> JSONResponse:
+        return JSONResponse({"detail": "secret_unavailable"}, status_code=503)
+
     @app.exception_handler(GitHubError)
     async def github_error(request: Request, exc: GitHubError) -> JSONResponse:
         status = {
@@ -91,7 +102,8 @@ def create_app(settings: Settings | None = None, sessions: Sessions | None = Non
         )
 
     @app.get("/health")
-    async def health(db: DB) -> dict[str, str]:
+    async def health(db: DB, secrets: Provider) -> dict[str, str]:
+        await secrets.read(SecretName.API_DB)
         await db.execute(text("SELECT 1"))
         return {"status": "ok"}
 

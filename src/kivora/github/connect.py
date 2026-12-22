@@ -91,13 +91,7 @@ async def start(
     existing: bool = False,
     installation_id: InstallationId | None = None,
 ) -> dict[str, str]:
-    if not (
-        config.github_app_slug
-        and config.github_app_id
-        and config.github_client_id
-        and config.github_client_secret.get_secret_value()
-        and config.github_private_key_file
-    ):
+    if not (config.github_app_slug and config.github_app_id and config.github_client_id):
         raise GitHubError("app_not_configured")
     if existing or installation_id is not None:
         return {"url": await authorize(db, session, owner, config, installation_id)}

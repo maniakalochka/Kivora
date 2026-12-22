@@ -6,9 +6,10 @@ from typing import Annotated, Any
 import httpx
 import jwt
 from fastapi import Depends, Request
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, SecretStr, ValidationError
 
 from kivora.config import Settings
+from kivora.secret_provider import SecretName, SecretProvider
 
 API = "https://api.github.com"
 TOKEN_URL = "https://github.com/login/oauth/access_token"
@@ -66,14 +67,14 @@ def parse[T: BaseModel](model: type[T], value: Any) -> T:
         raise GitHubError("incomplete_response") from None
 
 
-def app_jwt(settings: Settings) -> str:
-    if not settings.github_private_key_file or not settings.github_client_id:
+def app_jwt(settings: Settings, key: SecretStr) -> str:
+    if not settings.github_client_id:
         raise GitHubError("app_not_configured")
     timestamp = int(time.time())
     try:
         return jwt.encode(
             {"iat": timestamp - 60, "exp": timestamp + 540, "iss": settings.github_client_id},
-            settings.github_private_key_file.read_bytes(),
+            key.get_secret_value(),
             algorithm="RS256",
         )
     except OSError, ValueError, TypeError, jwt.PyJWTError:
@@ -81,7 +82,8 @@ def app_jwt(settings: Settings) -> str:
 
 
 class GitHub:
-    def __init__(self, settings: Settings, client: httpx.AsyncClient):
+    def __init__(self, settings: Settings, client: httpx.AsyncClient, provider: SecretProvider):
+        self.provider = provider
         self.settings = settings
         self.client = client
 
@@ -202,7 +204,9 @@ class GitHub:
             TOKEN_URL,
             body={
                 "client_id": self.settings.github_client_id,
-                "client_secret": self.settings.github_client_secret.get_secret_value(),
+                "client_secret": (
+                    await self.provider.read(SecretName.GITHUB_OAUTH)
+                ).get_secret_value(),
                 "code": code,
                 "code_verifier": verifier,
                 "redirect_uri": self.settings.public_url.rstrip("/") + "/github/callback",
@@ -215,7 +219,8 @@ class GitHub:
     async def installation_token(self, installation_id: int, repository_ids: list[int]) -> str:
         if not repository_ids:
             raise GitHubError("repository_required")
-        signed = await asyncio.to_thread(app_jwt, self.settings)
+        key = await self.provider.read(SecretName.GITHUB_KEY)
+        signed = await asyncio.to_thread(app_jwt, self.settings, key)
         result = await self.obj(
             f"/app/installations/{installation_id}/access_tokens",
             signed,

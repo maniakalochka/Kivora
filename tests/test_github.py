@@ -54,7 +54,7 @@ async def test_installation_proof(client, stranger, workspace, project, remote, 
         assert len((await db.scalars(select(SyncJob))).all()) == 1
 
 
-async def test_pagination_and_origin(settings):
+async def test_pagination_and_origin(settings, provider):
     def handler(request):
         assert request.url.host == "api.github.com"
         if request.url.params.get("page") == "2":
@@ -62,7 +62,7 @@ async def test_pagination_and_origin(settings):
         return httpx.Response(200, json=[{"id": 1}], headers={"link": f'<{next_url}>; rel="next"'})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-        gh = GitHub(settings, http)
+        gh = GitHub(settings, http, provider)
         next_url = "https://api.github.com/repositories/123/issues?page=2"
         assert [page async for page in gh.pages("/repos/acme/app/issues", "token")] == [
             [{"id": 1}],
@@ -133,14 +133,14 @@ async def test_personal_installation_expiry_and_app_id(
     assert not (await client.get(project + "/repositories")).json()
 
 
-async def test_invalid_page_and_network_timeout(settings):
+async def test_invalid_page_and_network_timeout(settings, provider):
     def handler(request):
         if request.url.path == "/timeout":
             raise httpx.ReadTimeout("test")
         return httpx.Response(200, json={"repositories": [], "total_count": 3})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-        gh = GitHub(settings, http)
+        gh = GitHub(settings, http, provider)
         with pytest.raises(GitHubError, match="incomplete_response"):
             _ = [
                 page

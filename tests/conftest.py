@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -10,19 +11,31 @@ from alembic import command
 from alembic.config import Config
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from sqlalchemy import make_url, text
+from pydantic import SecretStr
+from sqlalchemy import URL, make_url, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from kivora.api import create_app
 from kivora.config import Settings
 from kivora.github.client import READ, GitHub
+from kivora.secret_provider import SecretName
+
+
+@pytest.fixture(scope="session")
+def test_db_url():
+    return os.getenv("TEST_DATABASE_URL") or URL.create(
+        "postgresql+asyncpg",
+        username="kivora",
+        password=Path("secrets/test-password").read_text().strip(),
+        host="127.0.0.1",
+        port=55432,
+        database="kivora_test",
+    )
 
 
 @pytest.fixture
-async def sessions():
-    url = os.getenv(
-        "TEST_DATABASE_URL", "postgresql+asyncpg://kivora:kivora@localhost:55432/kivora_test"
-    )
+async def sessions(test_db_url):
+    url = test_db_url
     assert make_url(url).drivername == "postgresql+asyncpg" and (
         make_url(url).database or ""
     ).endswith("_test")
@@ -53,14 +66,30 @@ def settings():
         github_app_slug="kivora-test",
         github_app_id=42,
         github_client_id="client",
-        github_client_secret="oauth-test",
-        github_webhook_secret="webhook-test",
     )
 
 
 @pytest.fixture
-async def app(settings, sessions):
-    app = create_app(settings, sessions)
+def provider(key):
+    pem = key[0].read_text()
+
+    class TestProvider:
+        async def read(self, name):
+            return SecretStr(
+                {
+                    SecretName.GITHUB_OAUTH: "oauth-test",
+                    SecretName.GITHUB_WEBHOOK: "webhook-test",
+                    SecretName.GITHUB_KEY: pem,
+                    SecretName.API_DB: "test",
+                }[name]
+            )
+
+    return TestProvider()
+
+
+@pytest.fixture
+async def app(settings, sessions, provider):
+    app = create_app(settings, sessions, provider)
     async with app.router.lifespan_context(app):
         yield app
 
@@ -121,7 +150,7 @@ def key(tmp_path_factory):
 
 @pytest.fixture
 async def remote(app, settings, key):
-    settings.github_private_key_file, public = key
+    _, public = key
     data = {
         "/user/installations": {
             "installations": [
@@ -157,7 +186,7 @@ async def remote(app, settings, key):
         return value if isinstance(value, httpx.Response) else httpx.Response(200, json=value)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-        app.state.github = GitHub(settings, http)
+        app.state.github = GitHub(settings, http, app.state.provider)
         yield data
 
 
