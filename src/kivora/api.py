@@ -22,6 +22,7 @@ from kivora.infrastructure.redis import Store, Unavailable, redis_store
 from kivora.limits import Limiter, limit
 from kivora.secret_provider import Provider, SecretError, SecretName, SecretProvider
 from kivora.sync import api as sync_api
+from kivora.sync.history import JobHistory
 
 
 def create_app(
@@ -40,6 +41,7 @@ def create_app(
             app.state.store = store or await stack.enter_async_context(
                 redis_store(config, secrets, "api")
             )
+            app.state.history = JobHistory(app.state.store)
             app.state.limiter = Limiter(
                 app.state.store, await secrets.read(SecretName.RATE_KEY), config.rate_limits
             )

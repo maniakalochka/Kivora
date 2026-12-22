@@ -69,7 +69,7 @@ async def test_context_rechecks_access(context, stranger, client, workspace, rep
         assert exc.value.status_code == 404
 
 
-async def test_authorized_files(context, repository, remote):
+async def test_authorized_files(context, repository, remote, client, stranger):
     rid = UUID(repository.split("/")[-1])
     tree = "b" * 40
     blob = "c" * 40
@@ -77,6 +77,8 @@ async def test_authorized_files(context, repository, remote):
     entry = {"path": "hello.py", "mode": "100644", "type": "blob", "size": 2, "sha": blob}
     remote[ROOT + "/git/trees/" + tree] = {"tree": [entry]}
     remote[ROOT + "/git/blobs/" + blob] = {"encoding": "base64", "content": "aGk=", "size": 2}
+    assert (await client.get(repository + "/file?path=hello.py")).json()["data"] == "hi"
+    assert (await stranger.get(repository + "/file?path=hello.py")).status_code == 404
     source = await context.file(rid, "hello.py")
     assert source.status == "ok" and source.data == "hi" and "a" * 40 in source.url
     for path in ("../hello.py", ".env", ".git/config", "dir/private.pem", "/etc/passwd"):
@@ -89,7 +91,7 @@ async def test_authorized_files(context, repository, remote):
     assert (await context.file(rid, "hello.py")).status == "unavailable"
 
 
-async def test_diff_and_source_links(context, repository, remote):
+async def test_diff_and_source_links(context, repository, remote, client):
     rid = UUID(repository.split("/")[-1])
     path = ROOT + "/pulls/3"
     remote[path] = {
@@ -107,6 +109,9 @@ async def test_diff_and_source_links(context, repository, remote):
     }
     remote[path + "/files"] = [patch]
     assert (await context.diff(rid, 3)).status == "ok"
+    assert (await client.get(repository + "/pulls/3/diff")).json()["data"][0]["patch"] == patch[
+        "patch"
+    ]
     patch.pop("patch")
     assert (await context.diff(rid, 3)).reason == "missing_or_incomplete_patch"
     remote[path]["changed_files"] = 4

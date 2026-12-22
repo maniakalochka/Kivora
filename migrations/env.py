@@ -26,7 +26,13 @@ def grant_runtime(connection: Connection) -> None:
         "kivora_api": {
             "INSERT, SELECT (event_type, aggregate_id)": {"outbox"},
             "SELECT": {"changes"},
-            "SELECT, INSERT": {"users", "workspaces", "projects", "github_deliveries"},
+            "SELECT, INSERT": {
+                "users",
+                "workspaces",
+                "projects",
+                "github_deliveries",
+                "sync_requests",
+            },
             "SELECT, INSERT, DELETE": {
                 "sessions",
                 "memberships",

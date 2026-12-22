@@ -7,6 +7,7 @@ from pydantic import AwareDatetime
 from kivora.access import Member
 from kivora.auth import Session
 from kivora.context import History, Kind, ProjectContext
+from kivora.db import DB
 from kivora.github.client import GitHubClient
 from kivora.github.content import Patch, Source
 from kivora.limits import limit as enforce
@@ -18,6 +19,7 @@ router = APIRouter(tags=["changes"])
 @router.get("/workspaces/{workspace_id}/projects/{project_id}/changes")
 async def history(
     request: Request,
+    db: DB,
     session: Session,
     member: Member,
     gh: GitHubClient,
@@ -30,6 +32,7 @@ async def history(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> History:
+    await db.commit()
     context = ProjectContext(
         request.app.state.sessions, gh, session.user_id, workspace_id, project_id
     )
@@ -41,6 +44,7 @@ async def history(
 @router.get(PREFIX + "/{repository_id}/file")
 async def read_file(
     request: Request,
+    db: DB,
     session: Session,
     gh: GitHubClient,
     repo: ActiveRepo,
@@ -48,6 +52,7 @@ async def read_file(
     ref: Annotated[str | None, Query(max_length=256)] = None,
 ) -> Source[str]:
     await enforce(request, "file", session.user_id)
+    await db.commit()
     context = ProjectContext(
         request.app.state.sessions, gh, session.user_id, repo.workspace_id, repo.project_id
     )
@@ -56,9 +61,10 @@ async def read_file(
 
 @router.get(PREFIX + "/{repository_id}/pulls/{number}/diff")
 async def read_diff(
-    request: Request, session: Session, gh: GitHubClient, repo: ActiveRepo, number: int
+    request: Request, db: DB, session: Session, gh: GitHubClient, repo: ActiveRepo, number: int
 ) -> Source[list[Patch]]:
     await enforce(request, "diff", session.user_id)
+    await db.commit()
     context = ProjectContext(
         request.app.state.sessions, gh, session.user_id, repo.workspace_id, repo.project_id
     )
