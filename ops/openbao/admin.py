@@ -77,6 +77,10 @@ class Admin:
                 },
             )
 
+    def rotate(self, key):
+        self.request(f"transit/keys/{key}/rotate", {})
+        return self.request(f"transit/keys/{key}")["latest_version"]
+
     def seed_postgres(self):
         for role in POSTGRES:
             path = f"kivora/data/postgres/{role}"
@@ -147,7 +151,7 @@ def main():
             case "revoke":
                 admin.revoke(args.role, args.accessor)
             case "rotate":
-                admin.request(f"transit/keys/{args.key}/rotate", {})
+                print("Current key version:", admin.rotate(args.key))
             case "put":
                 if not all(part.replace("-", "").isalnum() for part in args.path.split("/")):
                     raise SystemExit("Invalid KV path")

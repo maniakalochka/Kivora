@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from kivora.api import create_app
 from kivora.config import Settings
 from kivora.github.client import READ, GitHub
-from kivora.secret_provider import SecretName
+from kivora.secret_provider import Ciphertext, InvalidSecret, SecretName
 
 
 @pytest.fixture(scope="session")
@@ -74,6 +74,20 @@ def provider(key):
     pem = key[0].read_text()
 
     class TestProvider:
+        def __init__(self):
+            self.values = {}
+
+        async def encrypt(self, context, value):
+            ciphertext = Ciphertext("test:v1:" + uuid4().hex, 1)
+            self.values[context, ciphertext.value] = value
+            return ciphertext
+
+        async def decrypt(self, context, value):
+            try:
+                return self.values[context, value]
+            except KeyError:
+                raise InvalidSecret() from None
+
         async def read(self, name):
             return SecretStr(
                 {

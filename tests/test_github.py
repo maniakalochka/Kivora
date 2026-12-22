@@ -170,3 +170,24 @@ async def test_browser_return(settings, client, stranger, workspace, remote):
     assert (await client.get(workspace + "/github/available")).json()[0]["installation_id"] == 77
     assert (await client.get(callback)).status_code == 400
     assert (await client.get(setup, headers=headers)).headers["location"] == target + "400"
+
+
+async def test_revoked_user_authorization_and_corrupt_catalog(
+    client, workspace, project, remote, sessions
+):
+    from sqlalchemy import update
+
+    from kivora.models import Catalog
+
+    url = (await client.post(workspace + "/github/connect?existing=true")).json()["url"]
+    assert (await client.get("/github/callback?code=ok&state=" + state(url))).status_code == 200
+    remote["/user/installations/77/repositories"] = {"repositories": []}
+    selection = {"installation_id": 77, "repository_ids": [101]}
+    assert (await client.post(project + "/repositories", json=selection)).status_code == 403
+    async with sessions.begin() as db:
+        await db.execute(update(Catalog).values(ciphertext="corrupt-marker"))
+    result = await client.post(project + "/repositories", json=selection)
+    assert result.status_code == 503
+    assert result.json() == {"detail": "secret_unavailable"}
+    async with sessions() as db:
+        assert await db.scalar(select(SyncJob)) is None
