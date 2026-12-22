@@ -7,6 +7,9 @@ x-backend: &backend
     PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8000}
     FRONTEND_URL: ${FRONTEND_URL:-}
     SESSION_HOURS: ${SESSION_HOURS:-24}
+    REDIS_HOST: redis
+    REDIS_TIMEOUT: ${REDIS_TIMEOUT:-0.5}
+    REDIS_CONNECTIONS: ${REDIS_CONNECTIONS:-32}
     RABBITMQ_HOST: rabbitmq
     RABBITMQ_TIMEOUT: ${RABBITMQ_TIMEOUT:-5}
     RABBITMQ_HEARTBEAT: ${RABBITMQ_HEARTBEAT:-30}
@@ -48,6 +51,34 @@ services:
       timeout: 3s
       retries: 3
     networks: [secrets]
+
+  redis-init:
+    <<: *backend
+    user: "0:0"
+    command: ["python", "-m", "kivora.infrastructure.provision", "redis"]
+    depends_on:
+      openbao:
+        condition: service_healthy
+    networks: [secrets]
+    volumes:
+      - ${IDENTITIES_DIR:-./secrets/openbao}/redis:/run/identity:ro
+      - redis-config:/run/bootstrap
+
+  redis:
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "/etc/redis/redis.conf"]
+    depends_on:
+      redis-init:
+        condition: service_completed_successfully
+    volumes:
+      - redis-config:/run/bootstrap:ro
+      - ./ops/redis/redis.conf:/etc/redis/redis.conf:ro
+    tmpfs: [/data]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q NOAUTH"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   rabbitmq-init:
     <<: *backend
@@ -110,6 +141,11 @@ services:
 
   api:
     <<: *backend
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     volumes:
@@ -182,3 +218,4 @@ volumes:
   bao-data:
   rabbitmq-data:
   rabbitmq-config:
+  redis-config:

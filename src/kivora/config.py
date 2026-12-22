@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     github_app_id: int = 0
     github_client_id: str = ""
     github_api_version: str = "2026-03-10"
+    redis_host: str = "127.0.0.1"
+    redis_port: int | None = Field(None, ge=1, le=65535)
+    redis_timeout: float = Field(0.5, gt=0, le=5)
+    redis_connections: int = Field(32, ge=1, le=256)
     rabbitmq_host: str = "127.0.0.1"
     rabbitmq_port: int | None = Field(None, ge=1, le=65535)
     rabbitmq_timeout: float = Field(5, gt=0, le=30)

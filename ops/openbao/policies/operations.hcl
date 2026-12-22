@@ -24,3 +24,6 @@ path "auth/approle/role/kivora-outbox/secret-id-accessor/destroy" { capabilities
 path "auth/approle/role/kivora-rabbitmq/role-id"                   { capabilities = ["read"] }
 path "auth/approle/role/kivora-rabbitmq/secret-id"                 { capabilities = ["update"] }
 path "auth/approle/role/kivora-rabbitmq/secret-id-accessor/destroy" { capabilities = ["update"] }
+path "auth/approle/role/kivora-redis/role-id"                   { capabilities = ["read"] }
+path "auth/approle/role/kivora-redis/secret-id"                 { capabilities = ["update"] }
+path "auth/approle/role/kivora-redis/secret-id-accessor/destroy" { capabilities = ["update"] }
