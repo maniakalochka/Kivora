@@ -172,7 +172,7 @@ async def test_real_transit_isolation_rotation_and_rewrap(node, machine):
         ):
             with pytest.raises(InvalidSecret):
                 await reader.decrypt(other, old.value)
-        admin.request("transit/keys/kivora-credentials/rotate", {})
+        admin.rotate("kivora-credentials")
         assert await reader.decrypt(ctx, old.value) == value
         new = await rotator.rewrap(ctx, old.value)
         assert new.version == old.version + 1
@@ -190,3 +190,97 @@ async def test_real_restart_sealed_and_recovery(node, machine):
         admin.client.put("sys/unseal", json={"key": share.get_secret_value()}).raise_for_status()
         wait_for(admin.client, 200)
         assert await worker.read(SecretName.WORKER_DB) == password
+
+
+async def test_real_credential_rows_and_rewrap(node, machine, client, workspace, sessions):
+    from sqlalchemy import select
+
+    from kivora.credentials import load_credential, store_credential
+    from kivora.models import Membership, UserCredential
+    from kivora.rewrap import rewrap
+
+    _, _, admin, *_ = node
+    await client.post("/workspaces", json={"name": "Second"})
+    value = SecretStr("personal-credential")
+    kinds = [
+        Purpose.GITLAB,
+        Purpose.BITBUCKET,
+        Purpose.JIRA,
+        Purpose.SLACK,
+        Purpose.LLM,
+        Purpose.AGENT,
+    ]
+    async with (
+        machine("api") as writer,
+        machine("connector") as reader,
+        machine("rewrap") as rotator,
+    ):
+        async with sessions.begin() as db:
+            first, second = (await db.scalars(select(Membership))).all()
+            ids = {kind: await store_credential(db, writer, first, kind, value) for kind in kinds}
+            record = await db.get(UserCredential, ids[Purpose.LLM])
+            version = record.key_version
+            assert value.get_secret_value() not in record.ciphertext
+            with pytest.raises(SecretDenied):
+                await load_credential(db, reader, second, Purpose.LLM, record.id)
+            with pytest.raises(SecretDenied):
+                await load_credential(db, reader, first, Purpose.JIRA, record.id)
+
+        admin.rotate("kivora-credentials")
+        assert await rewrap(sessions, rotator, github=False, version=version + 1) == len(kinds)
+        assert await rewrap(sessions, rotator, github=False, version=version + 1) == 0
+        async with sessions.begin() as db:
+            for kind, pk in ids.items():
+                assert await load_credential(db, reader, first, kind, pk) == value
+            old = await db.get(UserCredential, record.id)
+            assert old.key_version == version + 1
+            old.ciphertext = (await db.get(UserCredential, ids[Purpose.AGENT])).ciphertext
+            with pytest.raises(InvalidSecret):
+                await load_credential(db, reader, first, Purpose.LLM, old.id)
+            await db.delete(first)
+        async with sessions() as db:
+            assert await db.scalar(select(UserCredential)) is None
+
+
+async def test_real_github_pkce_oauth_and_rotation(
+    node, machine, app, client, workspace, project, sessions, remote
+):
+    from urllib.parse import parse_qs, urlsplit
+
+    from sqlalchemy import select
+
+    from kivora.models import Catalog, ConnectState
+    from kivora.rewrap import rewrap
+
+    _, _, admin, *_ = node
+    async with machine("api") as writer, machine("rewrap") as rotator:
+        app.state.provider = writer
+        url = (await client.post(workspace + "/github/connect?existing=true")).json()["url"]
+        state = parse_qs(urlsplit(url).query)["state"][0]
+        async with sessions() as db:
+            flow = await db.scalar(select(ConnectState))
+            version = flow.key_version
+            verifier = await writer.decrypt(flow.binding(), flow.ciphertext)
+            assert verifier.get_secret_value() not in flow.ciphertext
+        admin.rotate("kivora-github")
+        assert await rewrap(sessions, rotator, github=True, version=version + 1) == 1
+        callback = await client.get("/github/callback?code=ok&state=" + state)
+        assert callback.status_code == 200
+        async with sessions() as db:
+            catalog = await db.scalar(select(Catalog))
+            assert catalog.ciphertext not in callback.text
+            assert catalog.ciphertext != "user"
+            assert catalog.key_version == version + 1
+        admin.rotate("kivora-github")
+        assert await rewrap(sessions, rotator, github=True, version=version + 2) == 1
+        result = await client.post(
+            project + "/repositories",
+            json={
+                "installation_id": 77,
+                "repository_ids": [101],
+            },
+        )
+        assert result.status_code == 200
+        await client.post("/auth/logout")
+        async with sessions() as db:
+            assert await db.scalar(select(Catalog)) is None

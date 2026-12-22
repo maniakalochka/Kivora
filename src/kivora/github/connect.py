@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import delete, select
 
 from kivora.access import Owner, membership, require_owner
@@ -15,6 +15,7 @@ from kivora.auth import Config, Session, digest, protect_write
 from kivora.db import DB, now
 from kivora.github.client import GitHubClient, GitHubError, Object, parse
 from kivora.models import Catalog, ConnectState, Installation
+from kivora.secret_provider import InvalidSecret, Provider
 
 router = APIRouter(tags=["github"], dependencies=[Depends(protect_write)])
 TTL = timedelta(minutes=10)
@@ -53,23 +54,29 @@ class CatalogView(InstallationView):
 
 
 async def authorize(
-    db: DB, session: Session, owner: Owner, config: Config, installation_id: int | None
+    db: DB,
+    session: Session,
+    owner: Owner,
+    config: Config,
+    provider: Provider,
+    installation_id: int | None,
 ) -> str:
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(48)
     challenge = (
         base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     )
-    db.add(
-        ConnectState(
-            digest=digest(state),
-            session_digest=session.digest,
-            workspace_id=owner.workspace_id,
-            installation_id=installation_id,
-            verifier=verifier,
-            expires_at=now() + TTL,
-        )
+    flow = ConnectState(
+        digest=digest(state),
+        session_digest=session.digest,
+        workspace_id=owner.workspace_id,
+        installation_id=installation_id,
+        expires_at=now() + TTL,
     )
+    sealed = await provider.encrypt(flow.binding(), SecretStr(verifier))
+    flow.ciphertext = sealed.value
+    flow.key_version = sealed.version
+    db.add(flow)
     await db.commit()
     return "https://github.com/login/oauth/authorize?" + urlencode(
         {
@@ -88,13 +95,14 @@ async def start(
     session: Session,
     owner: Owner,
     config: Config,
+    provider: Provider,
     existing: bool = False,
     installation_id: InstallationId | None = None,
 ) -> dict[str, str]:
     if not (config.github_app_slug and config.github_app_id and config.github_client_id):
         raise GitHubError("app_not_configured")
     if existing or installation_id is not None:
-        return {"url": await authorize(db, session, owner, config, installation_id)}
+        return {"url": await authorize(db, session, owner, config, provider, installation_id)}
     state = secrets.token_urlsafe(32)
     db.add(
         ConnectState(
@@ -115,7 +123,7 @@ async def consume(db: DB, session: Session, state: str, *, oauth: bool) -> Conne
         ConnectState.digest == digest(state),
         ConnectState.session_digest == session.digest,
         ConnectState.expires_at > now(),
-        ConnectState.verifier.is_not(None) if oauth else ConnectState.verifier.is_(None),
+        ConnectState.ciphertext.is_not(None) if oauth else ConnectState.ciphertext.is_(None),
     )
     result = await db.scalar(query.returning(ConnectState))
     if result is None:
@@ -126,21 +134,37 @@ async def consume(db: DB, session: Session, state: str, *, oauth: bool) -> Conne
 
 @router.get("/github/setup")
 async def setup(
-    db: DB, session: Session, config: Config, state: str, installation_id: InstallationId
+    db: DB,
+    session: Session,
+    config: Config,
+    provider: Provider,
+    state: str,
+    installation_id: InstallationId,
 ) -> RedirectResponse:
     flow = await consume(db, session, state, oauth=False)
     owner = require_owner(await membership(db, session.user_id, flow.workspace_id))
-    return RedirectResponse(await authorize(db, session, owner, config, installation_id), 303)
+    return RedirectResponse(
+        await authorize(db, session, owner, config, provider, installation_id), 303
+    )
 
 
 @router.get("/github/callback", response_model=list[CatalogView])
 async def callback(
-    db: DB, session: Session, config: Config, gh: GitHubClient, state: str, code: str
+    db: DB,
+    session: Session,
+    config: Config,
+    gh: GitHubClient,
+    provider: Provider,
+    state: str,
+    code: str,
 ) -> list[Catalog]:
     flow = await consume(db, session, state, oauth=True)
     require_owner(await membership(db, session.user_id, flow.workspace_id))
     await db.commit()
-    token = await gh.exchange(code, flow.verifier or "")
+    if not flow.ciphertext:
+        raise InvalidSecret()
+    verifier = await provider.decrypt(flow.binding(), flow.ciphertext)
+    token = await gh.exchange(code, verifier.get_secret_value())
     accounts = []
     async for page in gh.pages("/user/installations", token, key="installations"):
         for item in page:
@@ -158,18 +182,20 @@ async def callback(
             f"/user/installations/{account.id}/repositories", token, key="repositories"
         ):
             repos.extend(parse(RemoteRepo, item).model_dump() for item in page)
-        catalogs.append(
-            Catalog(
-                workspace_id=flow.workspace_id,
-                session_digest=session.digest,
-                installation_id=account.id,
-                account=account.account.login,
-                account_type=account.account.type,
-                repositories=repos,
-                expires_at=now() + TTL,
-            )
+        catalog = Catalog(
+            workspace_id=flow.workspace_id,
+            session_digest=session.digest,
+            installation_id=account.id,
+            account=account.account.login,
+            account_type=account.account.type,
+            repositories=repos,
+            expires_at=now() + TTL,
         )
-    # No token is persisted. Reauthorization replaces this session's previous choices.
+        sealed = await provider.encrypt(catalog.binding(), SecretStr(token))
+        catalog.ciphertext = sealed.value
+        catalog.key_version = sealed.version
+        catalogs.append(catalog)
+    # The encrypted user token expires with this session's selection.
     await db.execute(
         delete(Catalog).where(
             Catalog.workspace_id == flow.workspace_id, Catalog.session_digest == session.digest

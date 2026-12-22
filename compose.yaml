@@ -1,5 +1,6 @@
 x-backend: &backend
   image: ${COMPOSE_PROJECT_NAME}-backend:local
+  pull_policy: never
   user: "${KIVORA_UID:-10001}:${KIVORA_GID:-10001}"
   environment:
     DEPLOYMENT_MODE: ${DEPLOYMENT_MODE:-self-hosted}
@@ -85,6 +86,7 @@ services:
       retries: 12
 
   worker:
+    stop_signal: SIGINT
     <<: *backend
     command: ["python", "-m", "kivora.worker"]
     volumes:
@@ -94,7 +96,8 @@ services:
   rewrap:
     <<: *backend
     profiles: [maintenance]
-    command: ["python", "-m", "kivora.rewrap"]
+    entrypoint: ["python", "-m", "kivora.rewrap"]
+    command: ["--help"]
     volumes:
       - ${IDENTITIES_DIR:-./secrets/openbao}/rewrap:/run/identity:ro
     networks: [default, secrets]

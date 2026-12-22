@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from kivora.db import Base, now
+from kivora.secret_provider import Purpose, SecretContext
 
 PrimaryKey = Annotated[UUID, mapped_column(primary_key=True, default=uuid4)]
 Created = Annotated[datetime, mapped_column(default=now)]
@@ -64,21 +65,55 @@ class Project(Base):
     created_at: Mapped[Created]
 
 
+class UserCredential(Base):
+    __tablename__ = "user_credentials"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["workspace_id", "user_id"],
+            ["memberships.workspace_id", "memberships.user_id"],
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("kind IN ('gitlab','bitbucket','jira','slack','llm','agent')"),
+        CheckConstraint("key_version > 0"),
+    )
+
+    id: Mapped[PrimaryKey]
+    workspace_id: Mapped[UUID]
+    user_id: Mapped[UUID]
+    kind: Mapped[str]
+    ciphertext: Mapped[str]
+    key_version: Mapped[int]
+    created_at: Mapped[Created]
+
+    def binding(self) -> SecretContext:
+        return SecretContext(self.workspace_id, Purpose(self.kind), f"{self.user_id}:{self.id}")
+
+
 class ConnectState(Base):
     __tablename__ = "github_connect_states"
+    __table_args__ = (
+        CheckConstraint("(ciphertext IS NULL) = (key_version IS NULL) AND key_version > 0"),
+    )
 
     digest: Mapped[str] = mapped_column(primary_key=True)
     workspace_id: Mapped[UUID] = mapped_column(ForeignKey("workspaces.id"))
     session_digest: Mapped[str] = mapped_column(ForeignKey("sessions.digest", ondelete="CASCADE"))
     installation_id: Mapped[int | None] = mapped_column(BigInteger)
-    verifier: Mapped[str | None]
+    ciphertext: Mapped[str | None]
+    key_version: Mapped[int | None]
     expires_at: Mapped[datetime]
+
+    def binding(self) -> SecretContext:
+        return SecretContext(
+            self.workspace_id, Purpose.GITHUB_PKCE, f"{self.session_digest}:{self.digest}"
+        )
 
 
 class Catalog(Base):
     """Short-lived result of the user's permission check, scoped to one session."""
 
     __tablename__ = "github_catalogs"
+    __table_args__ = (CheckConstraint("key_version > 0"),)
 
     workspace_id: Mapped[UUID] = mapped_column(ForeignKey("workspaces.id"), primary_key=True)
     session_digest: Mapped[str] = mapped_column(
@@ -87,8 +122,15 @@ class Catalog(Base):
     installation_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     account: Mapped[str]
     account_type: Mapped[str]
+    ciphertext: Mapped[str]
+    key_version: Mapped[int]
     repositories: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     expires_at: Mapped[datetime]
+
+    def binding(self) -> SecretContext:
+        return SecretContext(
+            self.workspace_id, Purpose.GITHUB_OAUTH, f"{self.session_digest}:{self.installation_id}"
+        )
 
 
 class Installation(Base):

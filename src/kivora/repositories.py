@@ -14,6 +14,7 @@ from kivora.db import DB, now
 from kivora.github.client import GitHubClient, GitHubError, parse
 from kivora.github.connect import RemoteRepo
 from kivora.models import Catalog, Installation, Project, Repository
+from kivora.secret_provider import Provider
 from kivora.sync.queue import enqueue
 
 PREFIX = "/workspaces/{workspace_id}/projects/{project_id}/repositories"
@@ -78,6 +79,7 @@ async def bind(
     owner: Owner,
     project: ActiveProject,
     gh: GitHubClient,
+    provider: Provider,
 ) -> list[Repository]:
     catalog = await db.scalar(
         select(Catalog).where(
@@ -90,6 +92,19 @@ async def bind(
     if catalog is None or not body.repository_ids.issubset({r["id"] for r in catalog.repositories}):
         raise HTTPException(403, "Repository not in authorized selection")
     await db.commit()
+    # The user's access may have changed since the OAuth callback.
+    user_token = await provider.decrypt(catalog.binding(), catalog.ciphertext)
+    pending = set(body.repository_ids)
+    async for page in gh.pages(
+        f"/user/installations/{body.installation_id}/repositories",
+        user_token.get_secret_value(),
+        key="repositories",
+    ):
+        pending.difference_update(parse(RemoteRepo, item).id for item in page)
+        if not pending:
+            break
+    if pending:
+        raise GitHubError("access_denied")
     token = await gh.installation_token(body.installation_id, sorted(body.repository_ids))
     accessible = {}
     async for page in gh.pages("/installation/repositories", token, key="repositories"):

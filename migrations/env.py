@@ -31,6 +31,17 @@ def grant_runtime(connection: Connection) -> None:
             f"GRANT SELECT (expires_at), DELETE ON public.{table} TO kivora_worker"
         )
 
+    if "user_credentials" in tables:
+        for table, fields in {
+            "user_credentials": "id, user_id, kind",
+            "github_catalogs": "session_digest, installation_id",
+            "github_connect_states": "session_digest, digest",
+        }.items():
+            connection.exec_driver_sql(
+                f"GRANT SELECT (workspace_id, {fields}, ciphertext, key_version), "
+                f"UPDATE (ciphertext, key_version) ON public.{table} TO kivora_rewrap"
+            )
+
 
 async def run() -> None:
     settings = Settings()
