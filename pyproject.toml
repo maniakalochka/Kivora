@@ -5,11 +5,13 @@ description = "Workspace-scoped GitHub development history for Kivora"
 readme = "README.md"
 requires-python = ">=3.14,<3.15"
 dependencies = [
+    "aio-pika>=9.5,<10",
     "alembic>=1.17",
     "argon2-cffi>=25.1",
     "asyncpg>=0.31",
     "fastapi>=0.121,<1",
     "httpx>=0.28,<1",
+    "prometheus-client>=0.21,<1",
     "pydantic-settings>=2.12,<3",
     "pydantic[email]>=2.12,<3",
     "pyjwt[crypto]>=2.10,<3",

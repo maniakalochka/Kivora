@@ -6,7 +6,7 @@ if [[ ! -s "$PGDATA/PG_VERSION" ]]; then
         role_id=@/run/identity/role-id secret_id=@/run/identity/secret-id)
     export BAO_TOKEN
     trap 'bao token revoke -self >/dev/null' EXIT
-    for role in postgres migrate api worker rewrap; do
+    for role in postgres migrate api worker outbox rewrap; do
         file="/run/bootstrap/$role"
         (umask 077; bao kv get -mount=kivora -field=value "postgres/$role" > "$file")
         [[ -s "$file" ]]

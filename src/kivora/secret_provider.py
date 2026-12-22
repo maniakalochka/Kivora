@@ -18,7 +18,8 @@ class SecretName(StrEnum):
     GITHUB_WEBHOOK = "github/webhook"
     REDIS = "redis/password"
     RABBITMQ_PUBLISHER = "rabbitmq/publisher"
-    RABBITMQ_CONSUMER = "rabbitmq/consumer"
+    RABBITMQ_WORKER = "rabbitmq/worker"
+    RABBITMQ_ADMIN = "rabbitmq/admin"
     JWT_SIGNING = "jwt/signing"
     SYSTEM_LLM = "llm/system"
 

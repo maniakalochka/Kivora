@@ -44,6 +44,37 @@ services:
       retries: 3
     networks: [secrets]
 
+  rabbitmq-init:
+    <<: *backend
+    user: "0:0"
+    command: ["python", "-m", "kivora.infrastructure.provision", "rabbitmq"]
+    depends_on:
+      openbao:
+        condition: service_healthy
+    networks: [secrets]
+    volumes:
+      - ${IDENTITIES_DIR:-./secrets/openbao}/rabbitmq:/run/identity:ro
+      - rabbitmq-config:/run/bootstrap
+
+  rabbitmq:
+    image: rabbitmq:4.4.2-management-alpine@sha256:edcee80e7b2a6c010fcd8b243e3b70b92fa1f2785abcaac73d54cee3f2028d3b
+    hostname: rabbitmq
+    depends_on:
+      rabbitmq-init:
+        condition: service_completed_successfully
+    stop_grace_period: 60s
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+      - rabbitmq-config:/run/bootstrap:ro
+      - ./ops/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/30-kivora.conf:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+      start_interval: 3s
+      start_period: 30s
+
   db:
     build: ./ops/postgres
     environment:
@@ -124,3 +155,5 @@ networks:
 volumes:
   pgdata:
   bao-data:
+  rabbitmq-data:
+  rabbitmq-config:
