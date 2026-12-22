@@ -175,7 +175,7 @@ class OpenBao:
 @asynccontextmanager
 async def openbao(settings: Settings, role: str) -> AsyncIterator[SecretProvider]:
     directory = settings.openbao_identity_dir or Path("secrets/openbao") / role
-    verify = ssl.create_default_context(cafile=settings.openbao_ca)
+    verify = await asyncio.to_thread(ssl.create_default_context, cafile=settings.openbao_ca)
     async with httpx.AsyncClient(
         base_url=settings.openbao_url.rstrip("/") + "/v1/",
         timeout=settings.openbao_timeout,

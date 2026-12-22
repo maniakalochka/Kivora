@@ -80,13 +80,12 @@ def node(tmp_path_factory):
             wait_for(http, 503)
             http.put("sys/unseal", json={"key": init["keys"][0]}).raise_for_status()
             wait_for(http, 200)
-            http.headers["X-Vault-Token"] = init["root_token"]
+            http.headers["Authorization"] = "Bearer " + init["root_token"]
             admin = Admin(http)
+            admin.setup(root)
             admin.configure()
             admin.seed_postgres()
-            admin.configure()
-            admin.seed_postgres()
-            for role in ROLES:
+            for role in ROLES.keys() - {"api", "worker", "migrate", "db"}:
                 admin.issue(role, root)
             yield origin, root, admin, compose, SecretStr(init["keys"][0])
     finally:
@@ -138,7 +137,7 @@ async def test_real_revoked_secret_id(node, machine):
     async with machine("migrate") as provider:
         await provider.read(SecretName.MIGRATE_DB)
         admin.revoke("migrate", accessor)
-        admin.request("auth/token/revoke", {"token": provider._token.get_secret_value()})
+        assert admin.revoke_sessions("migrate") == 1
         with pytest.raises(SecretDenied):
             await provider.read(SecretName.MIGRATE_DB)
         with pytest.raises(SecretError):
@@ -284,3 +283,47 @@ async def test_real_github_pkce_oauth_and_rotation(
         await client.post("/auth/logout")
         async with sessions() as db:
             assert await db.scalar(select(Catalog)) is None
+
+
+def test_real_raft_snapshot_restore(node):
+    _, _, admin, _, share = node
+    path = "kivora/data/restore-test"
+    admin.request(path, {"data": {"value": "before"}})
+    snapshot = admin.client.get("sys/storage/raft/snapshot").raise_for_status().content
+    admin.request(path, {"data": {"value": "after"}})
+    admin.client.post("sys/storage/raft/snapshot", content=snapshot).raise_for_status()
+    # Restore and leader election run asynchronously.
+    for _ in range(100):
+        time.sleep(0.25)
+        try:
+            status = admin.client.get("sys/health").status_code
+            if status == 503:
+                admin.client.put("sys/unseal", json={"key": share.get_secret_value()})
+            elif status == 200:
+                result = admin.client.get(path)
+                if result.is_success and result.json()["data"]["data"]["value"] == "before":
+                    return
+        except httpx.TransportError:
+            continue
+    pytest.fail("Restored KV value was not visible")
+
+
+def test_human_operator_scoped_access(node, monkeypatch, tmp_path):
+    from ops.openbao.admin import operator
+
+    origin, _, admin, *_ = node
+    admin.request("sys/auth/userpass", {"type": "userpass"})
+    admin.request(
+        "auth/userpass/users/test-operator",
+        {"password": "test-only", "token_policies": ["kivora-operations"], "token_ttl": "5m"},
+    )
+    monkeypatch.setattr("ops.openbao.admin.getpass", lambda prompt: "test-only")
+    with httpx.Client(base_url=origin + "/v1/", trust_env=False) as http:
+        with operator(http, "test-operator") as human:
+            accessor = human.issue("worker", tmp_path)
+            human.revoke("worker", accessor)
+            assert human.rotate("kivora-github") >= 2
+            human.request("kivora/data/github/webhook", {"data": {"value": "synthetic"}})
+            assert http.get("kivora/data/github/webhook").status_code == 403
+            assert http.get("kivora/data/postgres/postgres").status_code == 403
+        assert http.get("auth/token/lookup-self").status_code == 403

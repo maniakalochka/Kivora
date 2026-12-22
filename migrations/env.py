@@ -19,17 +19,31 @@ def migrate(connection: Connection) -> None:
 def grant_runtime(connection: Connection) -> None:
     # Only grant access to known application tables present at the target revision.
     tables = set(inspect(connection).get_table_names(schema="public"))
-    for table in Base.metadata.tables.keys() & tables:
-        connection.exec_driver_sql(
-            f"GRANT SELECT, INSERT, UPDATE, DELETE ON public.{table} TO kivora_api"
-        )
-    for table in tables & {"changes", "repositories", "sync_jobs"}:
-        rights = "SELECT, UPDATE" if table == "repositories" else "SELECT, INSERT, UPDATE, DELETE"
-        connection.exec_driver_sql(f"GRANT {rights} ON public.{table} TO kivora_worker")
-    for table in tables & {"github_catalogs", "github_connect_states", "sessions"}:
-        connection.exec_driver_sql(
-            f"GRANT SELECT (expires_at), DELETE ON public.{table} TO kivora_worker"
-        )
+    permissions = {
+        "kivora_api": {
+            "SELECT": {"changes"},
+            "SELECT, INSERT": {"users", "workspaces", "projects", "github_deliveries"},
+            "SELECT, INSERT, DELETE": {
+                "sessions",
+                "memberships",
+                "github_connect_states",
+                "user_credentials",
+            },
+            "SELECT, INSERT, UPDATE": {"github_installations", "repositories", "sync_jobs"},
+            # SELECT FOR UPDATE locks a catalog before binding a repository.
+            "SELECT, INSERT, DELETE, UPDATE (expires_at)": {"github_catalogs"},
+        },
+        "kivora_worker": {
+            "SELECT, UPDATE": {"repositories"},
+            "SELECT, INSERT, UPDATE": {"sync_jobs"},
+            "SELECT, INSERT, UPDATE, DELETE": {"changes"},
+            "SELECT (expires_at), DELETE": {"github_catalogs", "github_connect_states", "sessions"},
+        },
+    }
+    for role, grants in permissions.items():
+        for rights, targets in grants.items():
+            for table in targets & tables:
+                connection.exec_driver_sql(f"GRANT {rights} ON public.{table} TO {role}")
 
     if "user_credentials" in tables:
         for table, fields in {

@@ -1,37 +1,45 @@
 # Kivora
 
-Kivora собирает историю разработки из GitHub и даёт участникам рабочего пространства доступ к изменениям в выбранных репозиториях. Владелец решает, какие репозитории и с кем разделить. В первой версии нет LLM, агентов, эмбеддингов или генерации ответов.
+Kivora собирает историю разработки из GitHub и даёт участникам рабочего пространства доступ к изменениям в выбранных репозиториях. Владелец решает, какие репозитории и с кем разделить.
+
+Kivora Self-hosted можно запустить на своём сервере бесплатно. PostgreSQL хранит данные и очередь, [OpenBao](docs/openbao.md) управляет секретами. Для работы с GitHub понадобится собственный GitHub App.
 
 ## Запуск
 
-Нужны Python 3.14, uv и PostgreSQL. Для запуска backend в контейнерах достаточно Docker с Compose v2. Для интерфейса нужны Node.js 22.13+ или 24+ и npm. Проект фиксирует версии в `uv.lock`. Выполняйте команды из корня репозитория.
-
-Для первого запуска достаточно локальной конфигурации. Не перезаписывайте имеющийся `.env`.
-
-```sh
-cp -n .env.example .env
-mkdir -p secrets
-```
+Для backend нужны Docker с Compose v2, Python 3.14 и uv. Для интерфейса нужны Node.js 22.13+ или 24+ и npm. Выполняйте команды из корня репозитория.
 
 ### Backend в Docker Compose
 
+Ниже приведён первый запуск на машине разработчика. Для существующей БД сначала прочитайте [порядок перехода](docs/openbao.md#переход-с-предыдущей-версии). Для сервера используйте [конфигурацию с TLS](docs/openbao.md#production).
+
 ```sh
-docker compose up --build -d
+uv sync --locked
+cp -n .env.example .env
+export KIVORA_UID=$(id -u) KIVORA_GID=$(id -g)
+export COMPOSE_FILE=compose.yaml:compose.operator.yaml
+docker compose up -d openbao
+```
+
+При первом запуске OpenBao закрыт. Выполните [инициализацию и unseal](docs/openbao.md#инициализация-и-unseal), затем настройте доступ. Команда `setup` запросит токен оператора в терминале. Сохраните выведенные accessor для последующего отзыва SecretID.
+
+```sh
+uv run --locked python ops/openbao/admin.py setup
+docker compose up -d --build --wait api worker
 docker compose ps -a
-docker compose logs migrate api worker
 curl -fsS http://localhost:8000/health
 ```
 
-Compose запускает PostgreSQL 18, ждёт готовности, выполняет `alembic upgrade head` в одноразовом контейнере `migrate`, затем запускает `api` и `worker`. Нормальное состояние `migrate` после запуска — `Exited (0)`. Откройте [Swagger UI](http://localhost:8000/docs). Для остановки используйте `docker compose down`. Данные останутся в томе `pgdata`. Порты привязаны к loopback, учётная запись БД предназначена для локальной разработки.
+`migrate` завершится с кодом 0 после обновления схемы. [Swagger UI](http://localhost:8000/docs) доступен после старта API. Регистрация, рабочие пространства и проекты работают без GitHub App.
+
+Сохраняйте тот же набор Compose-файлов и UID/GID при следующих запусках. `compose.operator.yaml` открывает OpenBao только на `127.0.0.1` для локального администрирования. Базовый Compose не публикует порт. После `docker compose down` тома `pgdata` и `bao-data` сохраняются. При перезапуске сначала поднимите `openbao`, выполните unseal и запустите остальные сервисы. Повторять init и setup не нужно.
 
 ### API и воркер через uv
 
-Для этого варианта оставьте в Compose только БД. Если уже используете собственный PostgreSQL, создайте отдельную базу `kivora` с правами на создание таблиц и укажите её в `DATABASE_URL`. Тогда команду запуска `db` можно пропустить.
+После настройки OpenBao добавьте `compose.local.yaml`, чтобы открыть PostgreSQL на loopback. При нестандартных портах задайте `DB_PORT` и `OPENBAO_URL` для процессов на хосте.
 
 ```sh
-uv python install 3.14
-uv sync --locked
-docker compose up -d --wait db
+export COMPOSE_FILE=compose.yaml:compose.operator.yaml:compose.local.yaml
+docker compose up -d --build --wait db
 uv run --locked alembic upgrade head
 uv run --locked uvicorn kivora.api:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
@@ -42,9 +50,7 @@ uv run --locked uvicorn kivora.api:app --host 127.0.0.1 --port 8000 --no-access-
 uv run --locked python -m kivora.worker
 ```
 
-`GET /health` выполняет `SELECT 1`. Он не проверяет миграции, GitHub или состояние воркера. Для управления схемой используйте `uv run alembic current`, `uv run alembic check` и `uv run alembic revision --autogenerate -m change_name`. Всегда проверяйте автоматически созданные миграции в `migrations/versions/` перед применением.
-
-Без GitHub App работают регистрация, сессии, рабочие пространства, членство, проекты и чтение локальной истории. Подключение без конфигурации возвращает `503 app_not_configured`.
+Процессы ищут свою пару AppRole в `secrets/openbao/<роль>/`. `GET /health` проверяет доступ API к KV и выполняет `SELECT 1`. Для проверки схемы используйте `uv run --locked alembic check`.
 
 ### Веб-интерфейс
 
@@ -69,7 +75,7 @@ PUBLIC_URL=http://localhost:8000
 FRONTEND_URL=http://localhost:5173
 ```
 
-После изменения настроек перезапустите API. Для уже собранного Compose используйте `docker compose up --build -d`. Setup URL и Callback URL в GitHub по-прежнему ведут на **API**. Используйте только доверенный адрес в `FRONTEND_URL`.
+После изменения настроек пересоздайте API с теми же Compose-файлами. Setup URL и Callback URL в GitHub по-прежнему ведут на **API**. Используйте только доверенный адрес в `FRONTEND_URL`.
 
 При заданном `FRONTEND_URL` сервер после обработки браузерного запроса с `Accept: text/html` перенаправляет на `/github/return?status=…` в интерфейсе. Это касается результата callback и ошибок setup. Успешный setup по-прежнему отправляет пользователя на авторизацию GitHub. Проверки сессии, одноразового state, PKCE и роли владельца сохранены. В адрес интерфейса попадает только HTTP-статус. В той же вкладке Kivora восстанавливает путь к проекту из `sessionStorage` и запрашивает каталог через `GET /workspaces/{workspace_id}/github/available`.
 
@@ -96,11 +102,13 @@ npm run preview
 
 ## Устройство приложения
 
-Это модульный монолит. API и воркер используют один пакет `src/kivora`, одну схему БД и запускаются разными процессами.
+Kivora устроена как [модульный монолит](docs/architecture.md). API и воркер используют один пакет `src/kivora`, одну схему БД и запускаются разными процессами.
 
 | Модуль | Ответственность |
 | --- | --- |
 | `api.py`, `config.py`, `db.py`, `models.py` | FastAPI, настройки, сессии SQLAlchemy и таблицы |
+| `secret_provider.py`, `infrastructure/openbao.py` | AppRole, чтение KV v2 и операции Transit |
+| `credentials.py`, `rewrap.py` | Пользовательские секреты и переход на новую версию ключа |
 | `auth.py`, `access.py` | Пароли, сессии, проверка членства и принадлежности проекта |
 | `workspaces.py` | Пространства, участники и внутренние проекты |
 | `github/connect.py`, `repositories.py` | Авторизация GitHub App, временный список доступных репозиториев и выбор для проекта |
@@ -114,25 +122,23 @@ npm run preview
 
 ## Конфигурация
 
-Настройки читаются из окружения и `.env`. Переменные процесса имеют приоритет. Для Compose задавайте значения в `.env` и пересоздавайте контейнеры после изменения настроек.
+В `.env` указывают только несекретные настройки. Локально значения переменных процесса имеют приоритет. Compose передаёт контейнерам явный список параметров. Пароли БД, ключи и секреты GitHub поступают из [KV v2](docs/openbao.md#секреты-интеграций).
 
-| Переменная | Значение и назначение |
+| Переменная | Назначение |
 | --- | --- |
-| `DATABASE_URL` | Локально `postgresql+asyncpg://kivora:kivora@localhost:5432/kivora`. Внутри Compose используется хост `db` |
-| `PUBLIC_URL` | Внешний адрес API без пути, локально `http://localhost:8000`. Для HTTPS выставляется `Secure` у cookie |
-| `FRONTEND_URL` | Доверенный адрес для браузерного возврата из GitHub. По умолчанию пустой, в `.env.example` указан `http://localhost:5173` |
-| `SESSION_HOURS` | Срок жизни сессии, по умолчанию 24 часа |
-| `WORKER_POLL_SECONDS` | Пауза при пустой очереди, по умолчанию 2 секунды |
-| `GITHUB_APP_ID`, `GITHUB_APP_SLUG` | Числовой App ID и имя из `github.com/apps/<slug>` |
-| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Client ID и секрет OAuth этого же GitHub App |
-| `GITHUB_PRIVATE_KEY_FILE` | Путь к приватному PEM-файлу, например `secrets/github-app.pem` |
-| `GITHUB_WEBHOOK_SECRET` | Отдельный случайный секрет для подписи доставок |
-| `GITHUB_API_VERSION` | Версия REST API, по умолчанию `2026-03-10` |
-| `API_PORT`, `DB_PORT` | Только для портов хоста Compose, по умолчанию 8000 и 5432. Согласуйте с `PUBLIC_URL` и локальным `DATABASE_URL` |
-| `KIVORA_UID`, `KIVORA_GID` | UID и GID процесса в Compose, по умолчанию 10001. При необходимости задайте числовые `id -u` и `id -g` владельца ключа |
-| `TEST_DATABASE_URL` | Переменная окружения процесса pytest для отдельной БД с суффиксом `_test`. Значение по умолчанию ниже |
+| `DEPLOYMENT_MODE` | `self-hosted` или `cloud`. Для Cloud доступ к OpenBao только по HTTPS |
+| `PUBLIC_URL`, `FRONTEND_URL` | Внешние адреса API и интерфейса. Для HTTPS cookie получает флаг Secure |
+| `SESSION_HOURS`, `WORKER_POLL_SECONDS` | Срок сессии в часах и интервал опроса пустой очереди в секундах |
+| `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_CLIENT_ID` | Публичные идентификаторы GitHub App |
+| `GITHUB_API_VERSION` | Версия REST API GitHub |
+| `OPENBAO_TIMEOUT`, `OPENBAO_RETRIES` | Таймаут HTTPX в секундах и число повторов после первой попытки |
+| `API_PORT`, `DB_PORT`, `OPENBAO_PORT` | Порты хоста при соответствующей публикации. Внутри сети используются 8000, 5432 и 8200 |
+| `KIVORA_UID`, `KIVORA_GID` | UID и GID процессов Python в Compose, по умолчанию 10001. Владелец файлов AppRole должен совпадать с UID процесса |
+| `IDENTITIES_DIR`, `TLS_DIR` | Каталоги AppRole и TLS на хосте для Compose. В контейнер монтируются только нужные ему файлы |
+| `OPENBAO_URL`, `OPENBAO_CA`, `OPENBAO_IDENTITY_DIR` | Адрес, путь к CA и каталог конкретной роли для запуска Python вне Compose |
+| `DB_HOST`, `DB_PORT`, `DB_NAME` | При запуске через uv по умолчанию `127.0.0.1`, `5432`, `kivora` |
 
-Храните `.env` и PEM вне Git. Локально ограничьте права на файлы командой `chmod 600 .env secrets/github-app.pem` после добавления ключа. Каталог `secrets/` монтируется только для чтения и не входит в образ. Для запуска без Docker можно указать абсолютный путь к ключу за пределами проекта. Не передавайте содержимое ключа в переменной окружения. Для публичного сервиса нужны менеджер секретов, HTTPS и отдельные учётные данные БД. В reverse proxy исключите из логов строки запроса, Cookie, Authorization и тела запросов. В URL обратного вызова есть одноразовый `code`.
+На reverse proxy отключите запись query string, Cookie, Authorization и тела запроса. В URL обратного вызова есть одноразовый `code`.
 
 ## API и модель доступа
 
@@ -177,9 +183,9 @@ curl -sS -b "$jar" -X POST -H 'X-Kivora: 1' "$api/auth/logout"
 
 1. Укажите Homepage URL. Для примеров ниже `PUBLIC_URL` равен `http://localhost:8000`. Используйте один и тот же хост в браузере и настройках, включая выбор между `localhost` и `127.0.0.1`.
 2. Установите **Setup URL** в `http://localhost:8000/github/setup` и **Callback URL** в `http://localhost:8000/github/callback`. Замените базовую часть обоих адресов на `PUBLIC_URL` своего стенда. Оставьте **Request user authorization (OAuth) during installation** и **Redirect on update** выключенными. Kivora сама начинает отдельный OAuth-переход с PKCE после установки.
-3. Для первой загрузки можно отключить **Active** в разделе Webhook. Для событий нужен публично доступный HTTPS-адрес `https://<ваш-хост>/github/webhook` и отдельный секрет высокой энтропии, одинаковый в настройках GitHub и `GITHUB_WEBHOOK_SECRET`. Localhost напрямую GitHub недоступен. Используйте JSON и проверку TLS. Подпишитесь на **Push**, **Pull request**, **Issues**, **Release**. События установки и изменения списка репозиториев приложение получает автоматически.
+3. Для первой загрузки можно отключить **Active** в разделе Webhook. Для событий нужен публично доступный HTTPS-адрес `https://<ваш-хост>/github/webhook` и отдельный секрет высокой энтропии, одинаковый в настройках GitHub и в KV по пути `github/webhook`. Localhost напрямую GitHub недоступен. Используйте JSON и проверку TLS. Подпишитесь на **Push**, **Pull request**, **Issues**, **Release**. События установки и изменения списка репозиториев приложение получает автоматически.
 4. Задайте только перечисленные ниже права **Repository permissions**. При установке выберите **Only select repositories** и разрешите только нужные репозитории. Права записи, разрешения организации и аккаунта для этой версии не нужны.
-5. Скопируйте App ID, slug, Client ID в `.env`, сгенерируйте Client secret и приватный ключ. Укажите секрет и путь к ключу. Перезапустите API и воркер. При работе в Compose проверьте, что процесс контейнера может читать ключ без открытия доступа всем пользователям.
+5. Скопируйте App ID, slug, Client ID в `.env`, сгенерируйте Client secret и приватный ключ. Загрузите их [в OpenBao](docs/openbao.md#секреты-интеграций). После изменения публичных идентификаторов пересоздайте API и воркер.
 
 | Разрешение | Уровень | Для чего нужно |
 | --- | --- | --- |
@@ -222,8 +228,8 @@ curl -sS -b "$jar" -X POST -H 'X-Kivora: 1' "$api/auth/logout"
 
 - [Ссылка установки](https://docs.github.com/en/apps/sharing-github-apps/sharing-your-github-app) содержит одноразовый `state`. Сервер хранит его хеш, привязку к сессии и пространству. На [Setup URL](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/about-the-setup-url) параметр `installation_id` считается неподтверждённым.
 - Для [пользовательской авторизации](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) создаются новый `state` и PKCE S256. Каждый переход действует 10 минут. Проверяются та же сессия и роль владельца. Одноразовый код обменивается на пользовательский токен только на сервере.
-- Kivora сверяет App ID, отсутствие приостановки и установку через `GET /user/installations`, затем получает доступное пересечение через [`GET /user/installations/{id}/repositories`](https://docs.github.com/en/rest/apps/installations). Пользовательские access и refresh tokens не сохраняются. В БД временно остаётся только каталог.
-- При выборе Kivora сверяет ID с каталогом и повторно проверяет доступ через `GET /installation/repositories`. Для получения [installation access token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app) сервер подписывает короткоживущий JWT и вызывает [`POST /app/installations/{id}/access_tokens`](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app) с явным списком `repository_ids` и правами чтения. При синхронизации и чтении кода токен ограничен одним репозиторием. Токены не попадают в таблицы и ответы клиенту.
+- Kivora сверяет App ID, отсутствие приостановки и установку через `GET /user/installations`, затем получает доступное пересечение через [`GET /user/installations/{id}/repositories`](https://docs.github.com/en/rest/apps/installations). Transit шифрует PKCE verifier и пользовательский access token. Токен привязан к пространству, сессии и установке. Он пригоден для выбора репозиториев в течение 10 минут и удаляется вместе с каталогом. Refresh token не сохраняется.
+- При выборе Kivora сверяет ID с каталогом, повторно проверяет доступ пользователя через GitHub и проверяет права установки через `GET /installation/repositories`. Для получения [installation access token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app) сервер подписывает короткоживущий JWT и вызывает [`POST /app/installations/{id}/access_tokens`](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app) с явным списком `repository_ids` и правами чтения. При синхронизации и чтении кода токен ограничен одним репозиторием. Installation token остаётся в памяти процесса.
 - Установка может использоваться в нескольких пространствах после независимой авторизации в каждом из них. Составные внешние ключи запрещают связать проект и установку из разных пространств. Данные разных привязок хранятся отдельно.
 
 ## Синхронизация
@@ -278,8 +284,10 @@ issues = await context.related_issues(repository_id, number=42)
 
 ```sh
 uv sync --locked
+mkdir -p secrets
+test -e secrets/test-password || (umask 077 && openssl rand -hex 32 > secrets/test-password)
 docker compose --profile test up -d --wait test-db
-uv run --locked pytest -q
+KIVORA_TEST_OPENBAO=1 uv run --locked pytest -q
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked mypy src
@@ -288,10 +296,6 @@ uv run --locked pre-commit run --all-files
 uv run --locked pre-commit run --hook-stage pre-push --all-files
 ```
 
-Для отдельного локального PostgreSQL вместо запуска `test-db` экспортируйте `TEST_DATABASE_URL` в оболочке перед pytest или push. Значение по умолчанию приведено ниже. Используйте имя базы с окончанием `_test` и роль с правом создавать схемы.
-
-```sh
-export TEST_DATABASE_URL=postgresql+asyncpg://kivora:kivora@localhost:55432/kivora_test
-```
+С `KIVORA_TEST_OPENBAO=1` pytest запускает отдельный контейнер OpenBao со случайным портом на loopback, проверяет AppRole, KV, Transit, ротацию, восстановление Raft и удаляет тестовый том. Без флага пропускаются только тесты с реальным OpenBao. Для собственного тестового PostgreSQL можно передать `TEST_DATABASE_URL` только процессу pytest. База должна иметь суффикс `_test`, а роль — право создавать схемы.
 
 Хуки проверяют пробелы, конец файлов, YAML, TOML, JSON, маркеры конфликтов, крупные файлы, ключи, отладочные выражения, Ruff и mypy. Перед push также запускается pytest. Во время push тестовая БД должна быть доступна. До первого добавления файлов в Git команда `--all-files` может пропустить их. Для проверки и новых файлов используйте `git ls-files -co --exclude-standard -z | xargs -0 uv run --locked pre-commit run --files`.
