@@ -1,41 +1,72 @@
 x-backend: &backend
-  image: kivora-backend:local
+  image: ${COMPOSE_PROJECT_NAME}-backend:local
   user: "${KIVORA_UID:-10001}:${KIVORA_GID:-10001}"
-  env_file:
-    - path: .env
-      required: false
   environment:
-    DATABASE_URL: postgresql+asyncpg://kivora:kivora@db:5432/kivora
-  volumes:
-    - ./secrets:/app/secrets:ro
+    DEPLOYMENT_MODE: ${DEPLOYMENT_MODE:-self-hosted}
+    PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8000}
+    FRONTEND_URL: ${FRONTEND_URL:-}
+    SESSION_HOURS: ${SESSION_HOURS:-24}
+    WORKER_POLL_SECONDS: ${WORKER_POLL_SECONDS:-2}
+    GITHUB_APP_ID: ${GITHUB_APP_ID:-0}
+    GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+    GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+    GITHUB_API_VERSION: ${GITHUB_API_VERSION:-2026-03-10}
+    DB_HOST: db
+    OPENBAO_URL: http://openbao:8200
+    OPENBAO_TIMEOUT: ${OPENBAO_TIMEOUT:-5}
+    OPENBAO_RETRIES: ${OPENBAO_RETRIES:-2}
+    OPENBAO_IDENTITY_DIR: /run/identity
   depends_on:
     migrate:
       condition: service_completed_successfully
 
-x-postgres: &postgres
-  image: postgres:18-alpine
-  healthcheck:
-    test: ["CMD-SHELL", "pg_isready -U kivora -d $$POSTGRES_DB"]
-    interval: 2s
-    timeout: 3s
-    retries: 30
+x-postgres-health: &postgres-health
+  test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+  interval: 2s
+  timeout: 3s
+  retries: 30
 
 services:
+  openbao:
+    image: ghcr.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+    command: ["bao", "server", "-config=/openbao/config/kivora.hcl"]
+    environment:
+      BAO_ADDR: http://127.0.0.1:8200
+    volumes:
+      - bao-data:/openbao/file
+      - ./ops/openbao/development.hcl:/openbao/config/kivora.hcl:ro
+    healthcheck:
+      # status exits 2 while sealed (including before init), 1 on transport errors.
+      test: ["CMD", "bao", "status"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+    networks: [secrets]
+
   db:
-    <<: *postgres
+    build: ./ops/postgres
     environment:
       POSTGRES_DB: kivora
-      POSTGRES_USER: kivora
-      POSTGRES_PASSWORD: kivora
-    ports:
-      - "127.0.0.1:${DB_PORT:-5432}:5432"
+      POSTGRES_USER: postgres
+      BAO_ADDR: http://openbao:8200
+    depends_on:
+      openbao:
+        condition: service_healthy
+    healthcheck: *postgres-health
     volumes:
       - pgdata:/var/lib/postgresql
+      - ${IDENTITIES_DIR:-./secrets/openbao}/db:/run/identity:ro
+    tmpfs:
+      - /run/bootstrap:mode=0700,uid=70,gid=70
+    networks: [default, secrets]
 
   migrate:
     <<: *backend
     build: .
     command: ["alembic", "upgrade", "head"]
+    volumes:
+      - ${IDENTITIES_DIR:-./secrets/openbao}/migrate:/run/identity:ro
+    networks: [default, secrets]
     depends_on:
       db:
         condition: service_healthy
@@ -44,6 +75,9 @@ services:
     <<: *backend
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
+    volumes:
+      - ${IDENTITIES_DIR:-./secrets/openbao}/api:/run/identity:ro
+    networks: [default, secrets]
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2)"]
       interval: 5s
@@ -53,18 +87,37 @@ services:
   worker:
     <<: *backend
     command: ["python", "-m", "kivora.worker"]
+    volumes:
+      - ${IDENTITIES_DIR:-./secrets/openbao}/worker:/run/identity:ro
+    networks: [default, secrets]
+
+  rewrap:
+    <<: *backend
+    profiles: [maintenance]
+    command: ["python", "-m", "kivora.rewrap"]
+    volumes:
+      - ${IDENTITIES_DIR:-./secrets/openbao}/rewrap:/run/identity:ro
+    networks: [default, secrets]
 
   test-db:
-    <<: *postgres
+    image: postgres:18-alpine
     profiles: [test]
     environment:
       POSTGRES_DB: kivora_test
       POSTGRES_USER: kivora
-      POSTGRES_PASSWORD: kivora
+      POSTGRES_PASSWORD_FILE: /run/test-password
+    volumes:
+      - ./secrets/test-password:/run/test-password:ro
     ports:
       - "127.0.0.1:55432:5432"
     tmpfs:
       - /var/lib/postgresql
+    healthcheck: *postgres-health
+
+networks:
+  secrets:
+    internal: true
 
 volumes:
   pgdata:
+  bao-data:

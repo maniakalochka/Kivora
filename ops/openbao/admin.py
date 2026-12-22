@@ -1,0 +1,164 @@
+"""Operator commands for an already initialized and unsealed OpenBao."""
+
+import argparse
+import os
+import secrets
+import ssl
+import sys
+from getpass import getpass
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import httpx
+
+POLICIES = Path(__file__).with_name("policies")
+ROLES = {
+    "api": ["api", "encrypt", "github-decrypt"],
+    "worker": ["worker"],
+    "migrate": ["migrate"],
+    "db": ["db"],
+    "rewrap": ["rewrap"],
+    "outbox": ["outbox"],
+    "connector": ["decrypt"],
+}
+POSTGRES = ("postgres", "api", "worker", "migrate", "rewrap")
+KEYS = ("kivora-github", "kivora-credentials")
+
+
+class Admin:
+    def __init__(self, client: httpx.Client):
+        self.client = client
+
+    def request(self, path, body=None, *, missing_ok=False):
+        response = self.client.request("GET" if body is None else "POST", path, json=body)
+        if missing_ok and response.status_code == 404:
+            return None
+        if not response.is_success:
+            raise SystemExit(f"OpenBao refused {path} (HTTP {response.status_code})")
+        return response.json().get("data") if response.content else None
+
+    def configure(self):
+        mounts = self.request("sys/mounts")
+        if "kivora/" not in mounts:
+            self.request("sys/mounts/kivora", {"type": "kv", "options": {"version": "2"}})
+        elif (
+            mounts["kivora/"]["options"].get("version") != "2" or mounts["kivora/"]["type"] != "kv"
+        ):
+            raise SystemExit("Expected KV v2 at kivora/")
+        if "transit/" not in mounts:
+            self.request("sys/mounts/transit", {"type": "transit"})
+        if "approle/" not in self.request("sys/auth"):
+            self.request("sys/auth/approle", {"type": "approle"})
+        for key in KEYS:
+            path = f"transit/keys/{key}"
+            if self.request(path, missing_ok=True) is None:
+                self.request(path, {"type": "aes256-gcm96", "derived": True})
+            info = self.request(path)
+            if (
+                not info["derived"]
+                or info["exportable"]
+                or info["allow_plaintext_backup"]
+                or info["type"] != "aes256-gcm96"
+            ):
+                raise SystemExit("Incompatible Transit key")
+        for policy in sorted(POLICIES.glob("*.hcl")):
+            self.request(f"sys/policies/acl/kivora-{policy.stem}", {"policy": policy.read_text()})
+        for role, policies in ROLES.items():
+            self.request(
+                f"auth/approle/role/kivora-{role}",
+                {
+                    "bind_secret_id": True,
+                    "secret_id_ttl": "1h" if role == "db" else "720h",
+                    "token_ttl": "10m",
+                    "token_max_ttl": "1h",
+                    "token_explicit_max_ttl": "1h",
+                    "token_no_default_policy": True,
+                    "token_policies": [f"kivora-{name}" for name in ["session", *policies]],
+                },
+            )
+
+    def seed_postgres(self):
+        for role in POSTGRES:
+            path = f"kivora/data/postgres/{role}"
+            if self.request(path, missing_ok=True) is None:
+                self.request(
+                    path, {"data": {"value": secrets.token_urlsafe(36)}, "options": {"cas": 0}}
+                )
+
+    def issue(self, role, root):
+        path = f"auth/approle/role/kivora-{role}"
+        directory = root / role
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if directory.is_symlink() or directory.stat().st_mode & 0o077:
+            raise SystemExit("Identity directory must be private (0700)")
+        role_id = self.request(f"{path}/role-id")["role_id"]
+        data = self.request(f"{path}/secret-id", {})
+        for name, value in (("role-id", role_id), ("secret-id", data["secret_id"])):
+            with NamedTemporaryFile(dir=directory, mode="w", delete=False) as temp:
+                temp.write(value)
+                os.fchmod(temp.fileno(), 0o400)
+            os.replace(temp.name, directory / name)
+        return data["secret_id_accessor"]
+
+    def revoke(self, role, accessor):
+        self.request(
+            f"auth/approle/role/kivora-{role}/secret-id-accessor/destroy",
+            {"secret_id_accessor": accessor},
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8200)
+    parser.add_argument("--ca", type=Path, help="use HTTPS and this CA certificate")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("configure")
+    commands.add_parser("seed-postgres")
+    issue = commands.add_parser("issue")
+    issue.add_argument("role", choices=ROLES)
+    issue.add_argument("--directory", type=Path, default=Path("secrets/openbao"))
+    revoke = commands.add_parser("revoke")
+    revoke.add_argument("role", choices=ROLES)
+    revoke.add_argument("accessor")
+    rotate = commands.add_parser("rotate")
+    rotate.add_argument("key", choices=KEYS)
+    put = commands.add_parser("put")
+    put.add_argument("path")
+    put.add_argument("--file", type=Path)
+    args = parser.parse_args()
+    if not sys.stdin.isatty():
+        raise SystemExit("Use an interactive terminal")
+    os.umask(0o077)
+    scheme = "https" if args.ca else "http"
+    with httpx.Client(
+        base_url=f"{scheme}://127.0.0.1:{args.port}/v1/",
+        verify=ssl.create_default_context(cafile=args.ca) if args.ca else True,
+        trust_env=False,
+        headers={"X-Vault-Token": getpass("Operator token: ")},
+    ) as client:
+        admin = Admin(client)
+        match args.command:
+            case "configure":
+                admin.configure()
+            case "seed-postgres":
+                admin.seed_postgres()
+            case "issue":
+                print("SecretID accessor:", admin.issue(args.role, args.directory))
+            case "revoke":
+                admin.revoke(args.role, args.accessor)
+            case "rotate":
+                admin.request(f"transit/keys/{args.key}/rotate", {})
+            case "put":
+                if not all(part.replace("-", "").isalnum() for part in args.path.split("/")):
+                    raise SystemExit("Invalid KV path")
+                value = args.file.read_text() if args.file else getpass("Value: ")
+                if not value.strip():
+                    raise SystemExit("Empty value")
+                admin.request(f"kivora/data/{args.path}", {"data": {"value": value}})
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except httpx.HTTPError, OSError, ValueError, KeyError:
+        sys.exit("OpenBao operation failed")
