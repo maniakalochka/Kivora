@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import Annotated, Literal
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import delete, select
@@ -14,6 +14,7 @@ from kivora.access import Owner, membership, require_owner
 from kivora.auth import Config, Session, digest, protect_write
 from kivora.db import DB, now
 from kivora.github.client import GitHubClient, GitHubError, Object, parse
+from kivora.limits import limit
 from kivora.models import Catalog, ConnectState, Installation
 from kivora.secret_provider import InvalidSecret, Provider
 
@@ -91,6 +92,7 @@ async def authorize(
 
 @router.post(PREFIX + "/connect")
 async def start(
+    request: Request,
     db: DB,
     session: Session,
     owner: Owner,
@@ -99,6 +101,7 @@ async def start(
     existing: bool = False,
     installation_id: InstallationId | None = None,
 ) -> dict[str, str]:
+    await limit(request, "oauth", session.user_id)
     if not (config.github_app_slug and config.github_app_id and config.github_client_id):
         raise GitHubError("app_not_configured")
     if existing or installation_id is not None:
@@ -150,6 +153,7 @@ async def setup(
 
 @router.get("/github/callback", response_model=list[CatalogView])
 async def callback(
+    request: Request,
     db: DB,
     session: Session,
     config: Config,
@@ -158,8 +162,10 @@ async def callback(
     state: str,
     code: str,
 ) -> list[Catalog]:
+    await limit(request, "oauth", session.user_id)
     flow = await consume(db, session, state, oauth=True)
     require_owner(await membership(db, session.user_id, flow.workspace_id))
+    await limit(request, "workspace", flow.workspace_id)
     await db.commit()
     if not flow.ciphertext:
         raise InvalidSecret()

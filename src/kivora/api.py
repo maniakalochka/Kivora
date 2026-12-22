@@ -1,12 +1,14 @@
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
+from uuid import uuid4
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import Response
 
 from kivora import auth, history, repositories, workspaces
@@ -14,7 +16,10 @@ from kivora.config import Settings
 from kivora.db import DB, Sessions, database
 from kivora.github import connect, webhooks
 from kivora.github.client import GitHub, GitHubError
+from kivora.infrastructure import telemetry
 from kivora.infrastructure.openbao import openbao
+from kivora.infrastructure.redis import Store, Unavailable, redis_store
+from kivora.limits import Limiter, limit
 from kivora.secret_provider import Provider, SecretError, SecretName, SecretProvider
 from kivora.sync import api as sync_api
 
@@ -23,6 +28,7 @@ def create_app(
     settings: Settings | None = None,
     sessions: Sessions | None = None,
     provider: SecretProvider | None = None,
+    store: Store | None = None,
 ) -> FastAPI:
     config = settings or Settings()
 
@@ -31,6 +37,12 @@ def create_app(
         async with AsyncExitStack() as stack:
             secrets = provider or await stack.enter_async_context(openbao(config, "api"))
             app.state.provider = secrets
+            app.state.store = store or await stack.enter_async_context(
+                redis_store(config, secrets, "api")
+            )
+            app.state.limiter = Limiter(
+                app.state.store, await secrets.read(SecretName.RATE_KEY), config.rate_limits
+            )
             app.state.sessions = sessions or await stack.enter_async_context(
                 database(config, secrets, "api")
             )
@@ -54,7 +66,33 @@ def create_app(
     async def private_responses(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        response = await call_next(request)
+        request.state.correlation_id = uuid4()
+        request.state.ip = request.client.host if request.client else "unknown"
+        try:
+            if request.url.path not in {
+                "/health",
+                "/health/live",
+                "/health/ready",
+                "/metrics",
+                "/github/webhook",
+            }:
+                await limit(request, "public", request.state.ip)
+                if request.url.path in {"/auth/login", "/auth/register"}:
+                    await limit(
+                        request,
+                        "registration" if request.url.path == "/auth/register" else "login",
+                        request.state.ip,
+                    )
+            response = await call_next(request)
+        except HTTPException as exc:
+            response = JSONResponse(
+                {"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers
+            )
+        except (Unavailable, SQLAlchemyError, OSError, TimeoutError) as exc:
+            telemetry.log(
+                "unavailable", correlation_id=request.state.correlation_id, error=type(exc).__name__
+            )
+            response = JSONResponse({"detail": "temporarily_unavailable"}, status_code=503)
         # Only browser navigations return to the configured UI. Never forward OAuth
         # parameters or override the setup redirect to GitHub.
         if (
@@ -68,6 +106,7 @@ def create_app(
                 f"{config.frontend_url.rstrip('/')}/github/return?status={response.status_code}",
                 status_code=303,
             )
+        response.headers["X-Request-ID"] = str(request.state.correlation_id)
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
@@ -101,9 +140,17 @@ def create_app(
             },
         )
 
+    app.get("/metrics", include_in_schema=False)(telemetry.metrics)
+
+    @app.get("/health/live")
+    async def live() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/health/ready")
     @app.get("/health")
     async def health(db: DB, secrets: Provider) -> dict[str, str]:
         await secrets.read(SecretName.API_DB)
+        await app.state.store.ping()
         await db.execute(text("SELECT 1"))
         return {"status": "ok"}
 

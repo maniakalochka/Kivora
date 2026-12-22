@@ -1,12 +1,13 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kivora.auth import Session
 from kivora.db import DB
+from kivora.limits import limit
 from kivora.models import Membership, Project
 
 
@@ -21,8 +22,12 @@ async def membership(db: AsyncSession, user_id: UUID, workspace_id: UUID) -> Mem
     return member
 
 
-async def require_member(db: DB, session: Session, workspace_id: UUID) -> Membership:
-    return await membership(db, session.user_id, workspace_id)
+async def require_member(
+    request: Request, db: DB, session: Session, workspace_id: UUID
+) -> Membership:
+    member = await membership(db, session.user_id, workspace_id)
+    await limit(request, "workspace", workspace_id)
+    return member
 
 
 Member = Annotated[Membership, Depends(require_member)]

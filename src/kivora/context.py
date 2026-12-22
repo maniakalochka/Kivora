@@ -136,6 +136,8 @@ class ProjectContext:
                 await find_repository(db, current, repository_id)
             return result
         except GitHubError as exc:
+            if exc.code == "rate_limited":
+                raise
             return Source(status="unavailable", url=repo.url, reason=exc.code)
         except KeyError, TypeError, AttributeError, IndexError:
             return Source(status="unavailable", url=repo.url, reason="incomplete_response")

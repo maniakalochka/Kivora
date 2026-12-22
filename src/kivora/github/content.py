@@ -140,7 +140,7 @@ async def pull_diff(gh: GitHub, token: str, repo: RemoteRepo, number: int) -> So
         if any(meta[side]["sha"] != latest[side]["sha"] for side in ("base", "head")):
             reason = "pull_changed_during_read"
     except GitHubError as exc:
-        if not patches or exc.code in {"access_denied", "not_found"}:
+        if not patches or exc.code in {"access_denied", "not_found", "rate_limited"}:
             raise
         reason = exc.code
     return Source(status="partial" if reason else "ok", url=url, data=patches, reason=reason)

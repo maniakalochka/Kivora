@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from kivora.config import Settings
 from kivora.db import DB, now
+from kivora.limits import limit
 from kivora.models import Login, User
 
 COOKIE = "kivora_session"
@@ -61,6 +62,7 @@ async def current_login(db: DB, request: Request) -> Login:
         raise HTTPException(401, "Session missing or expired")
     # Release the connection before services open a fresh transaction or call GitHub.
     await db.commit()
+    await limit(request, "user", login.user_id)
     return login
 
 
@@ -104,6 +106,7 @@ async def register(
 async def login(
     body: Credentials, db: DB, config: Config, response: Response, request: Request
 ) -> User:
+    await limit(request, "identity", request.state.ip + "|" + body.email.casefold())
     user = await db.scalar(select(User).where(User.email == body.email.casefold()))
     password_hash = user.password_hash if user else dummy_hash
     await db.commit()

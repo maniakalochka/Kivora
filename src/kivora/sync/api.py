@@ -2,13 +2,14 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 
 from kivora.access import Owner
 from kivora.auth import protect_write
 from kivora.db import DB
+from kivora.limits import limit as enforce
 from kivora.models import SyncJob
 from kivora.repositories import PREFIX, ActiveRepo
 from kivora.sync.queue import enqueue
@@ -33,7 +34,8 @@ class JobView(BaseModel):
 
 
 @router.post("", status_code=202, response_model=JobView)
-async def manual(db: DB, repo: ActiveRepo, owner: Owner) -> SyncJob:
+async def manual(request: Request, db: DB, repo: ActiveRepo, owner: Owner) -> SyncJob:
+    await enforce(request, "manual", owner.user_id)
     job = await enqueue(db, repo.id, "manual")
     await db.commit()
     return job
