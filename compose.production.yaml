@@ -1,0 +1,28 @@
+x-tls: &tls
+  environment:
+    ENVIRONMENT: production
+    OPENBAO_URL: https://openbao:8200
+    OPENBAO_CA: /run/ca.crt
+  volumes:
+    - ${TLS_DIR:?set TLS_DIR}/ca.crt:/run/ca.crt:ro
+
+services:
+  openbao:
+    environment:
+      BAO_ADDR: https://openbao:8200
+      BAO_CACERT: /run/tls/ca.crt
+    volumes:
+      - ./ops/openbao/production.hcl:/openbao/config/kivora.hcl:ro
+      - ${TLS_DIR:?set TLS_DIR}/server.crt:/run/tls/server.crt:ro
+      - ${TLS_DIR:?set TLS_DIR}/server.key:/run/tls/server.key:ro
+      - ${TLS_DIR:?set TLS_DIR}/ca.crt:/run/tls/ca.crt:ro
+  db:
+    environment:
+      BAO_ADDR: https://openbao:8200
+      BAO_CACERT: /run/ca.crt
+    volumes:
+      - ${TLS_DIR:?set TLS_DIR}/ca.crt:/run/ca.crt:ro
+  migrate: *tls
+  api: *tls
+  worker: *tls
+  rewrap: *tls

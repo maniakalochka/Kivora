@@ -1,0 +1,6 @@
+# Loopback access for the operator and local uv processes only.
+services:
+  openbao:
+    networks: [default, secrets]
+    ports:
+      - "127.0.0.1:${OPENBAO_PORT:-8200}:8200"

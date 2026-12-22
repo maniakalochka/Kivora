@@ -77,3 +77,10 @@ id_ed25519
 # Frontend
 node_modules/
 *.tsbuildinfo
+
+# Local OpenBao provisioning and snapshots
+role-id
+secret-id
+*.snap
+*.pgp
+*.gpg
