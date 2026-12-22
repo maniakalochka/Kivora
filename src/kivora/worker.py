@@ -1,71 +1,75 @@
 import asyncio
-import logging
-from contextlib import suppress
 
 import httpx
 from sqlalchemy import delete
+from sqlalchemy.exc import SQLAlchemyError
 
 from kivora.config import Settings
 from kivora.db import Sessions, database, now
+from kivora.events import Outcome, SyncRequested
 from kivora.github.client import GitHub, GitHubError
+from kivora.infrastructure import telemetry
 from kivora.infrastructure.openbao import openbao
+from kivora.infrastructure.process import Process
+from kivora.infrastructure.rabbitmq import consume
 from kivora.models import Catalog, ConnectState, Login
-from kivora.secret_provider import SecretError, SecretUnavailable
+from kivora.secret_provider import SecretError, SecretName, SecretUnavailable
 from kivora.sync.queue import LostLease, claim, fail
 from kivora.sync.service import synchronize
 
-log = logging.getLogger(__name__)
+
+async def handle(sessions: Sessions, gh: GitHub, event: SyncRequested) -> Outcome:
+    task = await claim(sessions, event)
+    if isinstance(task, Outcome):
+        return task
+    try:
+        await synchronize(sessions, gh, task)
+    except LostLease, SQLAlchemyError:
+        raise  # No ACK. A fresh delivery rechecks the owner and deadline.
+    except SecretError as exc:
+        return await fail(
+            sessions,
+            task,
+            GitHubError("secret_unavailable", retry=isinstance(exc, SecretUnavailable)),
+        )
+    except GitHubError as exc:
+        return await fail(sessions, task, exc)
+    except Exception as exc:
+        telemetry.log("sync_error", job_id=task.job_id, error=type(exc).__name__)
+        return await fail(sessions, task, GitHubError("internal_error", retry=True))
+    return Outcome.SUCCEEDED
 
 
-async def run_once(sessions: Sessions, gh: GitHub) -> bool:
-    task = await claim(sessions)
-    if task is None:
-        return False
-    with suppress(LostLease):
+async def cleanup(sessions: Sessions, process: Process) -> None:
+    while not process.stop.is_set():
         try:
-            await synchronize(sessions, gh, task)
-        except LostLease:
-            raise
-        except SecretError as exc:
-            await fail(
-                sessions,
-                task,
-                GitHubError("secret_unavailable", retry=isinstance(exc, SecretUnavailable)),
-            )
-        except GitHubError as exc:
-            await fail(sessions, task, exc)
-        except Exception as exc:
-            log.error("Sync %s failed (%s)", task.job_id, type(exc).__name__)
-            await fail(sessions, task, GitHubError("internal_error", retry=True))
-    return True
-
-
-async def cleanup(sessions: Sessions) -> None:
-    async with sessions.begin() as db:
-        for model in (Catalog, ConnectState, Login):
-            await db.execute(delete(model).where(model.expires_at < now()))
+            async with sessions.begin() as db:
+                for model in (Catalog, ConnectState, Login):
+                    await db.execute(delete(model).where(model.expires_at < now()))
+        except Exception:
+            telemetry.errors.labels("cleanup").inc()
+        await process.pause(300)
 
 
 async def main() -> None:
     settings = Settings()
-    loop = asyncio.get_running_loop()
-    next_cleanup = 0.0
+    process = Process()
     async with (
         openbao(settings, "worker") as provider,
         database(settings, provider, "worker") as sessions,
         httpx.AsyncClient(timeout=20, trust_env=False) as http,
+        asyncio.TaskGroup() as group,
     ):
         gh = GitHub(settings, http, provider)
-        while True:
-            try:
-                if loop.time() >= next_cleanup:
-                    await cleanup(sessions)
-                    next_cleanup = loop.time() + 300
-                if await run_once(sessions, gh):
-                    continue
-            except Exception as exc:
-                log.error("Worker iteration failed (%s)", type(exc).__name__)
-            await asyncio.sleep(settings.worker_poll_seconds)
+
+        async def handler(event: SyncRequested) -> Outcome:
+            return await handle(sessions, gh, event)
+
+        async def serve() -> None:
+            await consume(settings, provider, process, handler)
+
+        group.create_task(cleanup(sessions, process))
+        await process.run(settings, sessions, provider, SecretName.RABBITMQ_WORKER, serve)
 
 
 if __name__ == "__main__":

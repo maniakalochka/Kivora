@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from kivora.context import ProjectContext
-from kivora.worker import run_once
+from tests.sync_helpers import run_once
 
 ROOT = "/repos/acme/app"
 

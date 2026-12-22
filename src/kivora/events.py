@@ -1,5 +1,6 @@
 """Versioned wire contracts. Never serialize ORM entities or arbitrary payloads."""
 
+from enum import StrEnum
 from typing import Literal, Protocol
 from uuid import UUID
 
@@ -38,6 +39,18 @@ class SyncRequested(BaseModel):
                 occurred_at=row.created_at,
             )
         )
+
+
+class Outcome(StrEnum):
+    SUCCEEDED = "succeeded"
+    DEAD = "dead"
+    RETRY = "retry"
+    DUPLICATE = "duplicate"
+    DEFERRED = "deferred"
+
+
+class Handler(Protocol):
+    async def __call__(self, event: SyncRequested) -> Outcome: ...
 
 
 class Publisher(Protocol):

@@ -5,11 +5,14 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 import aio_pika
-from aio_pika.abc import AbstractChannel, AbstractExchange
+from aio_pika.abc import AbstractChannel, AbstractExchange, AbstractIncomingMessage
 from pamqp.commands import Basic
+from pydantic import ValidationError
 
 from kivora.config import Settings
-from kivora.events import SyncRequested
+from kivora.events import Handler, Outcome, SyncRequested
+from kivora.infrastructure import telemetry
+from kivora.infrastructure.process import Process
 from kivora.secret_provider import SecretName, SecretProvider
 
 
@@ -62,3 +65,70 @@ class RabbitPublisher:
         )
         if not isinstance(result, Basic.Ack):
             raise RuntimeError("unconfirmed")
+
+
+async def deliver(message: AbstractIncomingMessage, handler: Handler) -> None:
+    try:
+        event = SyncRequested.model_validate_json(message.body)
+    except ValidationError:
+        telemetry.log("dlq", reason="invalid_message")
+        telemetry.errors.labels("invalid_message").inc()
+        await message.reject(requeue=False)
+        return
+    fields = dict(event_id=event.event_id, job_id=event.job_id, correlation_id=event.job_id)
+    telemetry.log("processing", redelivered=message.redelivered, **fields)
+    with telemetry.duration.time():
+        result = await handler(event)
+    telemetry.processed.labels(result).inc()
+    if result == Outcome.DEAD:
+        telemetry.errors.labels("dead").inc()
+        telemetry.log("dlq", **fields)
+        await message.reject(requeue=False)
+    else:
+        if result == Outcome.RETRY:
+            telemetry.retries.inc()
+        telemetry.log(result, **fields)
+        await message.ack()
+
+
+async def consume(
+    settings: Settings, provider: SecretProvider, process: Process, handler: Handler
+) -> None:
+    # Prefetch bounds the number of outstanding deliveries including those waiting for a slot.
+    slots = asyncio.Semaphore(settings.worker_concurrency)
+    active: set[asyncio.Task[None]] = set()
+    failed = asyncio.Event()
+
+    async def receive(message: AbstractIncomingMessage) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        active.add(task)
+        try:
+            async with slots:
+                if not process.stop.is_set() and not failed.is_set():
+                    await deliver(message, handler)
+        except Exception as exc:
+            telemetry.log("delivery_interrupted", error=type(exc).__name__)
+            failed.set()  # Channel closure returns all unacknowledged messages.
+        finally:
+            active.discard(task)
+
+    async with channel(settings, provider, "worker") as current:
+        async with asyncio.timeout(settings.rabbitmq_timeout):
+            await current.set_qos(prefetch_count=settings.worker_prefetch)
+            queue = await current.get_queue("sync", ensure=False)
+            tag = await queue.consume(receive, no_ack=False)
+        process.connected = True
+        try:
+            while not process.stop.is_set():
+                if failed.is_set() or current.is_closed:
+                    raise ConnectionError
+                await process.pause(0.5)
+            await queue.cancel(tag, timeout=settings.rabbitmq_timeout)
+            if active:
+                await asyncio.wait(active, timeout=25)
+        finally:
+            process.connected = False
+            for task in active:
+                task.cancel()
+            await asyncio.gather(*active, return_exceptions=True)

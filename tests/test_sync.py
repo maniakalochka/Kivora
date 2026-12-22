@@ -8,9 +8,9 @@ from sqlalchemy import select, update
 from kivora.db import now
 from kivora.github.client import GitHubError
 from kivora.models import Change, SyncJob
-from kivora.sync.queue import MAX_ATTEMPTS, LostLease, claim, fail
+from kivora.sync.queue import MAX_ATTEMPTS, LostLease, fail
 from kivora.sync.service import save_page
-from kivora.worker import run_once
+from tests.sync_helpers import claim, run_once
 
 ROOT = "/repos/acme/app"
 DATE = "2026-01-03T00:00:00Z"
@@ -142,3 +142,25 @@ async def test_incomplete_sync_preserves_previous_data(
     result = (await client.get(project + "/changes")).json()
     assert not result["incomplete_repositories"]
     assert {item["kind"] for item in result["items"]} == {"issue", "release"}
+
+
+async def test_replayed_event_is_scoped_and_cannot_repeat_effects(
+    app, sessions, repository, history
+):
+    from uuid import uuid4
+
+    from kivora.events import Outcome
+    from kivora.worker import handle
+    from tests.sync_helpers import latest
+
+    event = await latest(sessions)
+    for name in ("event_id", "workspace_id", "repository_id", "job_id", "project_id"):
+        assert (
+            await handle(sessions, app.state.github, event.model_copy(update={name: uuid4()}))
+            == Outcome.DEAD
+        )
+    assert await handle(sessions, app.state.github, event) == Outcome.SUCCEEDED
+    assert await handle(sessions, app.state.github, event) == Outcome.DUPLICATE
+    async with sessions() as db:
+        assert (await db.scalar(select(SyncJob))).attempts == 1
+        assert len((await db.scalars(select(Change))).all()) == 4
