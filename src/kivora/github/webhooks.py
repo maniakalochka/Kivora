@@ -7,9 +7,9 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 
-from kivora.auth import Config
 from kivora.db import DB, now
 from kivora.models import ACTIVE_JOB, Catalog, Delivery, Repository, SyncJob
+from kivora.secret_provider import Provider, SecretName
 from kivora.sync.queue import enqueue
 
 router = APIRouter(tags=["github"])
@@ -28,8 +28,8 @@ class Payload(BaseModel):
     repositories_removed: list[Reference] = Field(default_factory=list)
 
 
-async def verified_body(request: Request, config: Config) -> Payload:
-    key = config.github_webhook_secret.get_secret_value()
+async def verified_body(request: Request, provider: Provider) -> Payload:
+    key = (await provider.read(SecretName.GITHUB_WEBHOOK)).get_secret_value()
     if not key:
         raise HTTPException(503, "Webhook not configured")
     raw = bytearray()
@@ -85,8 +85,8 @@ async def process(db: DB, event: str, payload: Payload) -> None:
 
 
 @router.post("/github/webhook", status_code=202)
-async def webhook(request: Request, config: Config, db: DB) -> dict[str, bool]:
-    payload = await verified_body(request, config)
+async def webhook(request: Request, provider: Provider, db: DB) -> dict[str, bool]:
+    payload = await verified_body(request, provider)
     event = request.headers.get("X-GitHub-Event", "")
     try:
         delivery = UUID(request.headers.get("X-GitHub-Delivery", ""))
