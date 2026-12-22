@@ -22,6 +22,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react'
+import { useCooldown } from './api'
 import { githubUrl } from './domain'
 
 export function Logo() {
@@ -169,13 +170,17 @@ export function Loading({ rows = 3 }: { rows?: number }) {
 }
 
 export function Failure({ error, retry }: { error: Error | string | null; retry?: () => unknown }) {
+  const wait = useCooldown(error)
   return (
     error && (
       <div className="alert error" role="alert">
         <AlertCircle />
-        <span>{typeof error === 'string' ? error : error.message}</span>
+        <span>
+          {typeof error === 'string' ? error : error.message}{' '}
+          {wait > 0 && <small>До повтора {wait} с</small>}
+        </span>
         {retry && (
-          <button className="small" onClick={() => retry()}>
+          <button className="small" disabled={wait > 0} onClick={() => retry()}>
             <RefreshCw />
             Повторить
           </button>

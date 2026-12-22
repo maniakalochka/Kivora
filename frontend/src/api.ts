@@ -1,3 +1,4 @@
+import { useState, useEffect } from 'react'
 import { MutationCache, QueryCache, QueryClient, useQuery } from '@tanstack/react-query'
 import type { User } from './types'
 
@@ -9,7 +10,7 @@ const details = new Map(
     'Already a member': 'Пользователь уже состоит в пространстве.',
     'Member not found': 'Участник уже удалён или недоступен.',
     'Workspace owner required': 'Для этого действия нужны права владельца.',
-    'Active repository not found': 'Репозиторий недоступен. Обновите список репозиториев.',
+    'Active repository not found': 'Доступ к репозиторию отозван. Подключите его заново.',
     'Repository not in authorized selection':
       'Репозиторий недоступен или каталог истёк. Авторизуйтесь в GitHub заново.',
     'Selection expired or revoked': 'Срок действия каталога истёк. Повторите авторизацию в GitHub.',
@@ -19,13 +20,19 @@ const details = new Map(
     access_denied: 'GitHub отказал в доступе. Проверьте права установки и повторите авторизацию.',
     access_revoked: 'Доступ к репозиторию отозван.',
     rate_limited: 'Превышен лимит запросов GitHub. Повторите позже.',
+    internal_error: 'Синхронизация временно недоступна. Попробуйте ещё раз позже.',
+    secret_unavailable: 'Синхронизация временно недоступна. Попробуйте ещё раз позже.',
+    path_denied: 'Содержимое этого файла недоступно.',
+    too_large: 'Файл слишком большой для просмотра.',
+    not_found: 'Объект не найден или доступ отозван.',
     network_error: 'Сервер не смог связаться с GitHub.',
     lease_expired: 'Время выполнения задания истекло.',
     incomplete_response: 'GitHub вернул неполные данные.',
   }),
 )
 
-export const jobError = (code: string) => details.get(code) ?? code
+export const jobError = (code: string) =>
+  details.get(code) ?? 'Не удалось получить данные GitHub. Повторите попытку позже.'
 const statuses: Record<number, string> = {
   400: 'Проверьте параметры запроса.',
   401: 'Сессия истекла. Войдите снова.',
@@ -33,16 +40,17 @@ const statuses: Record<number, string> = {
   404: 'Ресурс не найден или у вас больше нет доступа.',
   409: 'Данные уже изменились. Обновите страницу.',
   422: 'Проверьте введённые данные.',
-  429: 'Слишком много запросов. Попробуйте позже.',
+  429: 'Слишком много запросов. Повторите попытку через несколько секунд.',
   502: 'Не удалось связаться с GitHub. Повторите позже.',
-  503: 'Сервис временно недоступен.',
+  503: 'Сервис временно недоступен. Попробуйте ещё раз позже.',
 }
 
 export class ApiError extends Error {
   readonly status: number
-  constructor(status: number, detail?: unknown) {
+  readonly retryUntil: number
+  constructor(status: number, detail?: unknown, retryAfter?: string | null) {
     let message = statuses[status] ?? 'Ошибка сервера. Попробуйте ещё раз.'
-    if (typeof detail === 'string') message = details.get(detail) ?? message
+    if (typeof detail === 'string' && detail !== 'secret_unavailable') message = details.get(detail) ?? message
     if (Array.isArray(detail)) {
       const fields: Record<string, string> = {
         email: 'Укажите корректный адрес электронной почты.',
@@ -54,7 +62,31 @@ export class ApiError extends Error {
     }
     super(message)
     this.status = status
+    const fallback =
+      typeof detail === 'object' && detail && 'retry_after' in detail ? Number(detail.retry_after) : NaN
+    const seconds = retryAfter
+      ? /^\d+$/.test(retryAfter)
+        ? Number(retryAfter)
+        : (Date.parse(retryAfter) - Date.now()) / 1000
+      : fallback
+    this.retryUntil =
+      status === 429 ? Date.now() + 1000 * (Number.isFinite(seconds) ? Math.max(1, seconds) : 30) : 0
   }
+}
+
+export function remaining(error: unknown) {
+  return error instanceof ApiError ? Math.max(0, Math.ceil((error.retryUntil - Date.now()) / 1000)) : 0
+}
+
+export function useCooldown(error: unknown) {
+  const [, tick] = useState(0)
+  const left = remaining(error)
+  useEffect(() => {
+    if (!left) return
+    const id = setInterval(() => tick((n) => n + 1), 1000)
+    return () => clearInterval(id)
+  }, [left])
+  return left
 }
 
 export async function request<T>(
@@ -62,26 +94,31 @@ export async function request<T>(
   method: 'GET' | 'POST' | 'DELETE' = 'GET',
   body?: unknown,
   signal?: AbortSignal,
+  idempotencyKey?: string,
 ): Promise<T> {
   const headers = new Headers({ Accept: 'application/json' })
   if (method !== 'GET') headers.set('X-Kivora', '1')
+  if (idempotencyKey) headers.set('Idempotency-Key', idempotencyKey)
+  const timeout = AbortSignal.timeout(60000)
   if (body !== undefined) headers.set('Content-Type', 'application/json')
   try {
     const response = await fetch(path, {
       method,
       credentials: 'same-origin',
       headers,
-      signal,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       body: JSON.stringify(body),
     })
     if (!response.ok) {
       const error = await response.json().catch(() => null)
-      throw new ApiError(response.status, error?.detail)
+      throw new ApiError(response.status, error?.detail, response.headers.get('Retry-After'))
     }
     if (response.status === 204) return undefined as T
     return await response.json()
   } catch (error) {
     if (error instanceof ApiError || signal?.aborted) throw error
+    if (timeout.aborted)
+      throw new Error('Сервер не ответил вовремя. Проверьте состояние операции перед повтором.')
     throw new Error('Сервер Kivora недоступен. Проверьте подключение и повторите запрос.')
   }
 }
@@ -99,7 +136,13 @@ export const client = new QueryClient({
   queryCache: new QueryCache({ onError }),
   mutationCache: new MutationCache({ onError }),
   defaultOptions: {
-    queries: { retry: false, networkMode: 'always', staleTime: 0 },
+    queries: {
+      retry: false,
+      refetchOnWindowFocus: (q) => !remaining(q.state.error),
+      refetchOnReconnect: (q) => !remaining(q.state.error),
+      networkMode: 'always',
+      staleTime: 0,
+    },
     mutations: { retry: false, networkMode: 'always', gcTime: 0 },
   },
 })

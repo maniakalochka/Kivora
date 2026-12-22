@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Link, useLocation } from 'react-router'
 import { ArrowRight, Eye, EyeOff, LockKeyhole, Mail } from 'lucide-react'
-import { client, me, request } from './api'
+import { client, me, request, useCooldown } from './api'
 import { invalidCredentials } from './domain'
 import type { User } from './types'
 import { Busy, Failure, Logo, ThemeButton } from './ui'
@@ -21,9 +21,10 @@ function AuthForm({ register }: { register: boolean }) {
     },
   })
 
+  const wait = useCooldown(auth.error)
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (auth.isPending) return
+    if (auth.isPending || wait) return
     const data = new FormData(event.currentTarget)
     const email = String(data.get('email')).trim()
     const password = String(data.get('password'))
@@ -40,7 +41,7 @@ function AuthForm({ register }: { register: boolean }) {
         noValidate
         onChange={() => {
           setError('')
-          if (auth.isError) auth.reset()
+          if (auth.isError && !wait) auth.reset()
         }}
       >
         <div className="field">
@@ -91,7 +92,7 @@ function AuthForm({ register }: { register: boolean }) {
               : null)
           }
         />
-        <button className="primary" disabled={auth.isPending}>
+        <button className="primary" disabled={auth.isPending || wait > 0}>
           {register ? 'Зарегистрироваться' : 'Войти'}
           {auth.isPending ? <Busy /> : <ArrowRight />}
         </button>

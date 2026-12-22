@@ -719,3 +719,34 @@ code {
     min-width: min(260px, 89vw);
   }
 }
+
+.source {
+  margin-top: 8px;
+  min-width: 0;
+}
+.source .plain {
+  padding-inline: 0;
+  color: var(--blue);
+}
+.source input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.source-preview,
+.source form {
+  margin-top: 10px;
+}
+.source-preview summary {
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.source-preview pre {
+  max-height: 24rem;
+  overflow: auto;
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  font-size: 13px;
+  tab-size: 4;
+}

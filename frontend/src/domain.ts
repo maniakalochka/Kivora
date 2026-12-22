@@ -3,6 +3,17 @@ import type { JobStatus } from './types.ts'
 export const isActive = (status?: JobStatus) =>
   status === 'queued' || status === 'running' || status === 'retrying'
 
+export const pollInterval = (status: JobStatus | undefined, error: unknown) =>
+  !error && isActive(status) ? 4000 : false
+
+export const statusLabels: Record<JobStatus, string> = {
+  queued: 'В очереди',
+  running: 'Синхронизация',
+  retrying: 'Ожидание повтора',
+  succeeded: 'Успешно',
+  failed: 'Ошибка',
+}
+
 export const isUUID = (value: string) => /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value)
 
 export function githubUrl(value: string) {
