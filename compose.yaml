@@ -11,7 +11,8 @@ x-backend: &backend
     RABBITMQ_TIMEOUT: ${RABBITMQ_TIMEOUT:-5}
     RABBITMQ_HEARTBEAT: ${RABBITMQ_HEARTBEAT:-30}
     OUTBOX_POLL_SECONDS: ${OUTBOX_POLL_SECONDS:-1}
-    WORKER_POLL_SECONDS: ${WORKER_POLL_SECONDS:-2}
+    WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+    WORKER_PREFETCH: ${WORKER_PREFETCH:-4}
     GITHUB_APP_ID: ${GITHUB_APP_ID:-0}
     GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
     GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
@@ -139,7 +140,9 @@ services:
       retries: 5
 
   worker:
-    stop_signal: SIGINT
+    stop_grace_period: 60s
+    depends_on: *messaging
+    healthcheck: *process-health
     <<: *backend
     command: ["python", "-m", "kivora.worker"]
     volumes:

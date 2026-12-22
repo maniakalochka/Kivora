@@ -32,7 +32,8 @@ class Settings(BaseSettings):
     rabbitmq_heartbeat: int = Field(30, ge=5, le=300)
     outbox_poll_seconds: float = Field(1, gt=0, le=60)
     probe_port: int = Field(9000, ge=1, le=65535)
-    worker_poll_seconds: float = Field(2, gt=0)
+    worker_concurrency: int = Field(2, ge=1, le=32)
+    worker_prefetch: int = Field(4, ge=1, le=128)
 
     @property
     def service_tls(self) -> bool:

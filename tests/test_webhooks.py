@@ -6,7 +6,7 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from kivora.models import Delivery, SyncJob
-from kivora.sync.queue import claim
+from tests.sync_helpers import claim
 
 
 def signed(body, event="push"):

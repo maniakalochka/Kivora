@@ -137,7 +137,7 @@ async def test_worker_secret_failure(
     from sqlalchemy import select
 
     from kivora.models import SyncJob
-    from kivora.worker import run_once
+    from tests.sync_helpers import run_once
 
     monkeypatch.setattr(provider, "read", AsyncMock(side_effect=failure()))
     assert await run_once(sessions, app.state.github)
