@@ -25,6 +25,13 @@ ROLES = {
     "connector": ["decrypt"],
 }
 POSTGRES = ("postgres", "api", "worker", "migrate", "rewrap", "outbox")
+SERVICE_PASSWORDS = (
+    "redis/api",
+    "redis/worker",
+    "rabbitmq/publisher",
+    "rabbitmq/worker",
+    "rabbitmq/admin",
+)
 KEYS = ("kivora-github", "kivora-credentials")
 
 
@@ -98,8 +105,16 @@ class Admin:
         self.seed(f"postgres/{role}" for role in POSTGRES)
 
     def seed_services(self):
-        self.seed(["redis/api", "redis/worker", "redis/rate-key"])
-        self.seed(["rabbitmq/publisher", "rabbitmq/worker", "rabbitmq/admin"])
+        self.seed((*SERVICE_PASSWORDS, "redis/rate-key"))
+
+    def rotate_service(self, name):
+        if name not in SERVICE_PASSWORDS:
+            raise ValueError("Unknown service password")
+        path = f"kivora/data/{name}"
+        version = self.request(path)["metadata"]["version"]
+        return self.request(
+            path, {"data": {"value": secrets.token_urlsafe(36)}, "options": {"cas": version}}
+        )["version"]
 
     def seed(self, names):
         for name in names:
@@ -186,6 +201,8 @@ def main():
     revoke.add_argument("accessor")
     sessions = commands.add_parser("revoke-sessions")
     sessions.add_argument("role", choices=ROLES)
+    change = commands.add_parser("rotate-service")
+    change.add_argument("name", choices=SERVICE_PASSWORDS)
     rotate = commands.add_parser("rotate")
     rotate.add_argument("key", choices=KEYS)
     put = commands.add_parser("put")
@@ -220,6 +237,11 @@ def main():
                 admin.revoke(args.role, args.accessor)
             case "revoke-sessions":
                 print("Sessions revoked:", admin.revoke_sessions(args.role))
+            case "rotate-service":
+                print("KV version:", admin.rotate_service(args.name))
+                print(
+                    "Rebuild bootstrap files and restart the server and clients before resuming traffic."
+                )
             case "rotate":
                 print("Current key version:", admin.rotate(args.key))
             case "put":

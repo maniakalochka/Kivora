@@ -33,7 +33,7 @@ blocked = Counter("kivora_rate_limited", "Requests over budget", ["operation"])
 
 class Limits(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    window: PositiveInt = 60
+    window: int = Field(60, ge=1, le=86400)
     public: PositiveInt = 2400
     user: PositiveInt = 1800
     workspace: PositiveInt = 3600

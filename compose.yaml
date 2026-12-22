@@ -142,6 +142,7 @@ services:
         condition: service_healthy
 
   api:
+    restart: "on-failure:5"
     <<: *backend
     depends_on:
       migrate:
@@ -160,6 +161,7 @@ services:
       retries: 12
 
   outbox:
+    restart: "on-failure:5"
     <<: *backend
     command: ["python", "-m", "kivora.outbox"]
     stop_grace_period: 60s
@@ -178,6 +180,7 @@ services:
       retries: 5
 
   worker:
+    restart: "on-failure:5"
     stop_grace_period: 60s
     depends_on: *messaging
     healthcheck: *process-health

@@ -79,7 +79,10 @@ def create_app(
                 "/github/webhook",
             }:
                 await limit(request, "public", request.state.ip)
-                if request.url.path in {"/auth/login", "/auth/register"}:
+                if request.method == "POST" and request.url.path in {
+                    "/auth/login",
+                    "/auth/register",
+                }:
                     await limit(
                         request,
                         "registration" if request.url.path == "/auth/register" else "login",
@@ -151,9 +154,10 @@ def create_app(
     @app.get("/health/ready")
     @app.get("/health")
     async def health(db: DB, secrets: Provider) -> dict[str, str]:
-        await secrets.read(SecretName.API_DB)
-        await app.state.store.ping()
-        await db.execute(text("SELECT 1"))
+        async with asyncio.timeout(1.8):
+            await secrets.read(SecretName.API_DB)
+            await app.state.store.ping()
+            await db.execute(text("SELECT 1"))
         return {"status": "ok"}
 
     return app

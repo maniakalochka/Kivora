@@ -1,5 +1,6 @@
 """A bounded connection pool per process. Never replay a possibly committed Lua operation."""
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Literal, Protocol, cast
@@ -10,10 +11,11 @@ from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 from redis.exceptions import RedisError
 
-if TYPE_CHECKING:
-    from kivora.config import Settings
 from kivora.infrastructure import telemetry
 from kivora.secret_provider import SecretName, SecretProvider
+
+if TYPE_CHECKING:
+    from kivora.config import Settings
 
 operations = Counter("kivora_redis_operations", "Redis commands", ["command", "result"])
 PREFIX = "kivora:v1:"
@@ -32,12 +34,14 @@ class Store(Protocol):
 
 
 class RedisStore:
-    def __init__(self, client: Redis):
+    def __init__(self, client: Redis, timeout: float):
+        self.timeout = timeout
         self.client = client
 
     async def _execute[T](self, operation: str, call: Awaitable[T]) -> T:
         try:
-            result = await call
+            async with asyncio.timeout(self.timeout):
+                result = await call
         except (RedisError, TimeoutError, OSError) as exc:
             operations.labels(operation, "failed").inc()
             telemetry.errors.labels("redis").inc()
@@ -91,4 +95,4 @@ async def redis_store(
         socket_timeout=config.redis_timeout,
         retry=Retry(NoBackoff(), 0),
     ) as client:
-        yield RedisStore(client)
+        yield RedisStore(client, config.redis_timeout)
