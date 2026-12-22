@@ -19,7 +19,7 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react'
-import { ApiError, refresh, request, useRead } from './api'
+import { ApiError, refresh, request, useRead, useCooldown } from './api'
 import { githubUrl, isUUID } from './domain'
 import { Busy, Failure, Loading, Time, Warning, useNotice } from './ui'
 import type { Catalog, Installation, Repository } from './types'
@@ -87,12 +87,19 @@ function Picker({ catalog, expire }: { catalog: Catalog; expire: () => void }) {
       if (error instanceof ApiError && error.status === 403) expire()
     },
   })
+  const bindWait = useCooldown(bind.error)
   return (
     <form
       className="stack"
       onSubmit={(e) => {
         e.preventDefault()
-        if (confirmed && ids.length && !bind.isPending && Date.parse(catalog.expires_at) > Date.now())
+        if (
+          !bindWait &&
+          confirmed &&
+          ids.length &&
+          !bind.isPending &&
+          Date.parse(catalog.expires_at) > Date.now()
+        )
           bind.mutate()
       }}
     >
@@ -157,7 +164,10 @@ function Picker({ catalog, expire }: { catalog: Catalog; expire: () => void }) {
               />
               Разрешаю доступ всей команде
             </label>
-            <button className="primary" disabled={!confirmed || !ids.length || bind.isPending}>
+            <button
+              className="primary"
+              disabled={bindWait > 0 || !confirmed || !ids.length || bind.isPending}
+            >
               {bind.isPending ? <Busy /> : <Check />}Подключить ({ids.length})
             </button>
           </div>
@@ -205,6 +215,8 @@ export function Connect() {
       window.location.assign(url)
     },
   })
+  const connectWait = useCooldown(connect.error)
+  const catalogWait = useCooldown(catalogs.error)
   if (!owner) return <Navigate to={base + '/repositories'} replace />
   return (
     <div className="stack appear">
@@ -218,7 +230,11 @@ export function Connect() {
       <section className="panel stack block">
         <div className="spread wrap">
           <h3>Каталог репозиториев</h3>
-          <button className="small" disabled={catalogs.isFetching} onClick={() => catalogs.refetch()}>
+          <button
+            className="small"
+            disabled={catalogWait > 0 || catalogs.isFetching}
+            onClick={() => catalogs.refetch()}
+          >
             <RefreshCw className={catalogs.isFetching ? 'spin' : ''} />
             Обновить каталог
           </button>
@@ -281,7 +297,7 @@ export function Connect() {
                   </div>
                   <button
                     className="small"
-                    disabled={connect.isPending}
+                    disabled={connectWait > 0 || connect.isPending}
                     onClick={() => connect.mutate('?installation_id=' + i.installation_id)}
                   >
                     Авторизовать
@@ -293,11 +309,18 @@ export function Connect() {
           )
         )}
         <div className="row wrap">
-          <button className="primary" disabled={connect.isPending} onClick={() => connect.mutate('')}>
+          <button
+            className="primary"
+            disabled={connectWait > 0 || connect.isPending}
+            onClick={() => connect.mutate('')}
+          >
             <Plus />
             Новая установка
           </button>
-          <button disabled={connect.isPending} onClick={() => connect.mutate('?existing=true')}>
+          <button
+            disabled={connectWait > 0 || connect.isPending}
+            onClick={() => connect.mutate('?existing=true')}
+          >
             Уже установлено
             <ArrowUpRight />
           </button>

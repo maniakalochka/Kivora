@@ -13,6 +13,7 @@ import {
   Tag,
   X,
 } from 'lucide-react'
+import { DiffPreview } from './SourcePreview'
 import { changesQuery } from './domain'
 import { useRead } from './api'
 import { Empty, Failure, GitHubLink, Loading, Time, Warning } from './ui'
@@ -36,6 +37,7 @@ const states = new Map(
 )
 
 function ChangeItem({ change, repo }: { change: Change; repo?: string }) {
+  const { api } = useOutletContext<ProjectData>()
   const type = types[change.kind]
   const merged = change.kind === 'pull' && Boolean(change.details.merged_at)
   const Icon = merged ? GitMerge : type.icon
@@ -62,6 +64,11 @@ function ChangeItem({ change, repo }: { change: Change; repo?: string }) {
           {change.author && <bdi>{change.author}</bdi>}
           <Time value={change.occurred_at} />
         </div>
+        {change.kind === 'pull' && change.number && (
+          <DiffPreview
+            path={api + '/repositories/' + change.repository_id + '/pulls/' + change.number + '/diff'}
+          />
+        )}
       </div>
       {state && <span className={'badge ' + color}>{states.get(state) ?? state}</span>}
     </li>

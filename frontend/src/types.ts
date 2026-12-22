@@ -72,3 +72,18 @@ export interface History {
   has_more: boolean
   incomplete_repositories: string[]
 }
+
+export interface Source<T> {
+  status: 'ok' | 'partial' | 'unavailable'
+  url: string
+  data: T | null
+  reason: string | null
+}
+export interface Patch {
+  filename: string
+  previous_filename: string | null
+  status: string
+  additions: number
+  deletions: number
+  patch: string | null
+}

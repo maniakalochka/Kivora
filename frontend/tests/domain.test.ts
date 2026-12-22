@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { changesQuery, githubUrl, invalidCredentials, isActive, isUUID } from '../src/domain.ts'
-import { ApiError, request } from '../src/api.ts'
+import { pollInterval, statusLabels } from '../src/domain.ts'
+import { ApiError, request, remaining, jobError } from '../src/api.ts'
 
 test('History uses both local dates, even across a DST change', () => {
   const zone = process.env.TZ
@@ -70,4 +71,47 @@ test('Validation and authentication errors are localized without echoing input',
   assert.match(new ApiError(401, 'Invalid credentials').message, /пароль/)
   assert.match(new ApiError(503, 'app_not_configured').message, /GitHub App/)
   assert.doesNotMatch(new ApiError(403, 'sensitive').message, /sensitive/)
+})
+
+test('Job labels, active polling and terminal states', () => {
+  assert.equal(statusLabels.succeeded, 'Успешно')
+  assert.equal(statusLabels.failed, 'Ошибка')
+  for (const state of ['queued', 'running', 'retrying'] as const) {
+    assert.equal(pollInterval(state, null), 4000)
+    assert.equal(pollInterval(state, new ApiError(429)), false)
+  }
+  for (const state of ['failed', 'succeeded'] as const) assert.equal(pollInterval(state, null), false)
+  assert.doesNotMatch(jobError('internal-url'), /internal-url/)
+})
+
+test('A rejected sync honors Retry-After and never retries automatically', async (t) => {
+  const key = crypto.randomUUID()
+  const mock = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      { detail: { code: 'rate_limit_exceeded', retry_after: 45 } },
+      { status: 429, headers: { 'Retry-After': '12' } },
+    ),
+  )
+  await assert.rejects(request('/syncs', 'POST', undefined, undefined, key), (error) => {
+    assert.ok(error instanceof ApiError)
+    assert.equal(remaining(error), 12)
+    assert.match(error.message, /Слишком много/)
+    return true
+  })
+  assert.equal(mock.mock.callCount(), 1)
+  const options = mock.mock.calls[0]?.arguments[1] as RequestInit
+  assert.equal(new Headers(options.headers).get('Idempotency-Key'), key)
+  assert.equal(remaining(new ApiError(429, { retry_after: 31 })), 31)
+})
+
+test('Service outage and connection loss are safe to display', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ detail: 'postgresql://private' }, { status: 503 }),
+  )
+  await assert.rejects(request('/syncs'), /временно недоступен/)
+  t.mock.restoreAll()
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw Error('private')
+  })
+  await assert.rejects(request('/syncs'), /Проверьте подключение/)
 })

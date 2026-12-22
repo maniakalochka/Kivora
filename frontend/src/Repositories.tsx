@@ -10,19 +10,13 @@ import {
   RefreshCw,
   XCircle,
 } from 'lucide-react'
-import { jobError, refresh, request } from './api'
-import { isActive } from './domain'
+import { ApiError, jobError, refresh, request, useCooldown } from './api'
+import { FilePreview } from './SourcePreview'
+import { isActive, pollInterval, statusLabels } from './domain'
 import { Busy, Failure, GitHubLink, Time, useNotice } from './ui'
 import { ConnectButton, NoRepos, type ProjectData } from './Project'
-import type { Job, JobStatus, Repository } from './types'
+import type { Job, Repository } from './types'
 
-const statusLabels: Record<JobStatus, string> = {
-  queued: 'В очереди',
-  running: 'Синхронизация',
-  retrying: 'Ожидание повтора',
-  succeeded: 'Успешно',
-  failed: 'Ошибка',
-}
 const triggers = new Map(
   Object.entries({
     initial: 'Первичная',
@@ -95,8 +89,7 @@ function Syncs({ repo }: { repo: Repository }) {
     queryFn: ({ signal, pageParam }) =>
       request<Job[]>(path + '?limit=' + (size + 1) + '&offset=' + pageParam, 'GET', undefined, signal),
     getNextPageParam: (last, _, offset) => (last.length > size ? offset + size : undefined),
-    refetchInterval: (q) =>
-      !q.state.error && isActive(q.state.data?.pages[0]?.[0]?.status) ? 4000 : false,
+    refetchInterval: (q) => pollInterval(q.state.data?.pages[0]?.[0]?.status, q.state.error),
   })
   const items = jobs.data?.pages.flatMap((page) => page.slice(0, size))
   const latest = items?.[0]
@@ -114,20 +107,40 @@ function Syncs({ repo }: { repo: Repository }) {
     }
     previous.current = latest
   }, [api, latest, repo.last_synced_at])
+  const key = useRef<string | undefined>(undefined)
   const run = useMutation({
-    mutationFn: () => request<Job>(path, 'POST'),
+    mutationFn: () =>
+      request<Job>(path, 'POST', undefined, undefined, (key.current ??= crypto.randomUUID())),
+    onError: (error) => {
+      if (error instanceof ApiError && error.status < 500) key.current = undefined
+    },
     onSuccess: async (job) => {
+      key.current = undefined
       previous.current = job
       await refresh(path, api + '/changes')
       notify('Запуск синхронизации принят')
       setOpen(true)
     },
   })
+  const runWait = useCooldown(run.error)
+  const jobsWait = useCooldown(jobs.error)
+  const revoked = jobs.error instanceof ApiError && jobs.error.status === 404
+  useEffect(() => {
+    if (revoked) refresh(api + '/repositories', api + '/changes')
+  }, [revoked, api])
   return (
     <>
       <div className="row wrap sync">
         <div role="status">
-          {jobs.isPending ? <Busy /> : latest ? <Status job={latest} /> : !jobs.error && 'Нет заданий'}
+          {jobs.isPending || run.isPending ? (
+            <Busy />
+          ) : jobs.error ? (
+            'Нет актуального статуса'
+          ) : latest ? (
+            <Status job={latest} />
+          ) : (
+            !jobs.error && 'Нет заданий'
+          )}
         </div>
         <button className="small" aria-expanded={open} onClick={() => setOpen(!open)}>
           Задания
@@ -136,17 +149,27 @@ function Syncs({ repo }: { repo: Repository }) {
         {owner && (
           <button
             className="small"
-            disabled={active || jobs.isPending || run.isPending}
+            disabled={active || jobs.isPending || run.isPending || runWait > 0 || !!jobs.error}
             onClick={() => run.mutate()}
           >
-            {run.isPending ? <Busy /> : <RefreshCw />}Синхронизировать
+            {run.isPending ? <Busy /> : <RefreshCw />}
+            {latest?.status === 'failed' ? 'Повторить синхронизацию' : 'Синхронизировать'}
           </button>
         )}
       </div>
       <div className="full">
+        {!jobs.error && latest?.status === 'queued' && <small>Задание ожидает запуска.</small>}
+        {!jobs.error && latest?.status === 'retrying' && (
+          <small className="yellow">
+            Задание ожидает повторной попытки. Следующий запуск <Time value={latest.available_at} />
+          </small>
+        )}
+        {!jobs.error && !open && latest?.status === 'failed' && (
+          <p className="red">{jobError(latest.error ?? '')}</p>
+        )}
         <Failure error={run.error} />
         <Failure error={jobs.error} retry={jobs.refetch} />
-        {open && items && (
+        {open && !jobs.error && items && (
           <div className="jobs appear">
             <h3>Задания синхронизации</h3>
             {!items.length && <p>Заданий пока нет.</p>}
@@ -156,7 +179,11 @@ function Syncs({ repo }: { repo: Repository }) {
               ))}
             </ul>
             {jobs.hasNextPage && (
-              <button className="small" disabled={jobs.isFetching} onClick={() => jobs.fetchNextPage()}>
+              <button
+                className="small"
+                disabled={jobsWait > 0 || jobs.isFetching}
+                onClick={() => jobs.fetchNextPage()}
+              >
                 Показать ещё
               </button>
             )}
@@ -168,7 +195,7 @@ function Syncs({ repo }: { repo: Repository }) {
 }
 
 export function Repositories() {
-  const { repos, owner, base } = useOutletContext<ProjectData>()
+  const { repos, owner, base, api } = useOutletContext<ProjectData>()
   if (!repos.length) return <NoRepos />
   return (
     <section className="stack appear">
@@ -204,7 +231,17 @@ export function Repositories() {
               )}
             </small>
           </div>
-          {repo.active ? <Syncs repo={repo} /> : owner && <ConnectButton base={base} />}
+          {repo.active ? (
+            <>
+              <Syncs repo={repo} />
+              <FilePreview path={api + '/repositories/' + repo.id + '/file'} />
+            </>
+          ) : (
+            <>
+              <p>Доступ отозван. Подключите репозиторий заново.</p>
+              {owner && <ConnectButton base={base} />}
+            </>
+          )}
         </article>
       ))}
     </section>
