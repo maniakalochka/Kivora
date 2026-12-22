@@ -26,7 +26,17 @@ class Settings(BaseSettings):
     github_app_id: int = 0
     github_client_id: str = ""
     github_api_version: str = "2026-03-10"
+    rabbitmq_host: str = "127.0.0.1"
+    rabbitmq_port: int | None = Field(None, ge=1, le=65535)
+    rabbitmq_timeout: float = Field(5, gt=0, le=30)
+    rabbitmq_heartbeat: int = Field(30, ge=5, le=300)
+    outbox_poll_seconds: float = Field(1, gt=0, le=60)
+    probe_port: int = Field(9000, ge=1, le=65535)
     worker_poll_seconds: float = Field(2, gt=0)
+
+    @property
+    def service_tls(self) -> bool:
+        return self.environment == "production" or self.deployment_mode == "cloud"
 
     @model_validator(mode="after")
     def validate_endpoint(self) -> Self:

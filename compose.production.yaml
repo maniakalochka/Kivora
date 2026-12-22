@@ -31,5 +31,6 @@ services:
       - ${TLS_DIR:?set TLS_DIR}/rabbitmq.key:/run/tls/rabbitmq.key:ro
   migrate: *tls
   api: *tls
+  outbox: *tls
   worker: *tls
   rewrap: *tls

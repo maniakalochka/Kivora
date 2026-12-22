@@ -20,7 +20,11 @@ def grant_runtime(connection: Connection) -> None:
     # Only grant access to known application tables present at the target revision.
     tables = set(inspect(connection).get_table_names(schema="public"))
     permissions = {
+        "kivora_outbox": {
+            "SELECT, UPDATE (attempts, available_at, last_error, published_at)": {"outbox"},
+        },
         "kivora_api": {
+            "INSERT, SELECT (event_type, aggregate_id)": {"outbox"},
             "SELECT": {"changes"},
             "SELECT, INSERT": {"users", "workspaces", "projects", "github_deliveries"},
             "SELECT, INSERT, DELETE": {
@@ -34,6 +38,7 @@ def grant_runtime(connection: Connection) -> None:
             "SELECT, INSERT, DELETE, UPDATE (expires_at)": {"github_catalogs"},
         },
         "kivora_worker": {
+            "SELECT, INSERT, UPDATE (available_at, published_at)": {"outbox"},
             "SELECT, UPDATE": {"repositories"},
             "SELECT, INSERT, UPDATE": {"sync_jobs"},
             "SELECT, INSERT, UPDATE, DELETE": {"changes"},

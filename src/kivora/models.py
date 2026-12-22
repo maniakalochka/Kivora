@@ -222,3 +222,23 @@ class Delivery(Base):
     __tablename__ = "github_deliveries"
     id: Mapped[UUID] = mapped_column(primary_key=True)
     created_at: Mapped[Created]
+
+
+class Outbox(Base):
+    __tablename__ = "outbox"
+    __table_args__ = (
+        UniqueConstraint("event_type", "aggregate_id"),
+        Index("ix_outbox_due", "available_at", "id", postgresql_where=text("published_at IS NULL")),
+    )
+
+    id: Mapped[PrimaryKey]
+    event_type: Mapped[str]
+    schema_version: Mapped[int]
+    workspace_id: Mapped[UUID]
+    aggregate_id: Mapped[UUID]
+    payload: Mapped[dict[str, str]] = mapped_column(JSONB)
+    created_at: Mapped[Created]
+    available_at: Mapped[datetime]
+    published_at: Mapped[datetime | None]
+    attempts: Mapped[int] = mapped_column(default=0)
+    last_error: Mapped[str | None]
