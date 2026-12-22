@@ -42,7 +42,7 @@ docker compose exec openbao bao status
 В комплекте один узел [OpenBao 2.7.4](https://github.com/openbao/openbao/releases/tag/v2.7.4) с Raft. Образ [ghcr.io/openbao/openbao](https://github.com/openbao/openbao/pkgs/container/openbao) закреплён по версии и digest. Оба профиля запускают обычный сервер. В production используется [TLS-конфигурация](../ops/openbao/production.hcl). Один узел требует окна обслуживания при остановке.
 
 1. Подготовьте защищённый хост, зашифрованный диск, отключённый или зашифрованный swap и ограниченный доступ к Docker. Используйте отдельную непривилегированную учётную запись для установки. Не давайте пользователям контейнеров доступ к сокету Docker.
-2. Вне репозитория разместите `ca.crt`, `server.crt` с цепочкой и `server.key`. Сертификату нужны SAN `DNS:openbao` для контейнеров и `IP:127.0.0.1` для локального оператора. CA должен разрешать подпись сертификатов. Дайте доступ к приватному ключу только процессу OpenBao (UID 100 в закреплённом образе). Остальные контейнеры получают только CA. Закрытый ключ CA на этот хост не копируют.
+2. Вне репозитория разместите `ca.crt`, `server.crt` с цепочкой и `server.key`. Сертификату нужны SAN `DNS:openbao` для контейнеров и `IP:127.0.0.1` для локального оператора. CA должен разрешать подпись сертификатов. Дайте доступ к приватному ключу только процессу OpenBao (UID 100 в закреплённом образе). Приложения получают только CA. В том же каталоге подготовьте `rabbitmq.crt` и `rabbitmq.key` с SAN `DNS:rabbitmq`, `redis.crt` и `redis.key` с SAN `DNS:redis`. Приватные ключи должны быть доступны соответствующим серверным UID 100 и 999. Используйте раздельные ключи и сертификаты. В CA нужны Basic Constraints CA и Key Usage для подписи, в выданных сертификатах — Authority Key Identifier. Клиенты проверяют цепочку и имя узла. Закрытый ключ CA на этот хост не копируют.
 3. Укажите в `.env` реальные HTTPS-адреса `PUBLIC_URL` и `FRONTEND_URL`. Выставьте TLS на входном прокси API. Для Kivora Self-hosted оставьте `DEPLOYMENT_MODE=self-hosted`. Режим `cloud` также требует TLS к OpenBao.
 4. Замените пути на свои и подготовьте каталоги. Для `IDENTITIES_DIR` подходит выделенный tmpfs с повторной выдачей AppRole после перезагрузки или защищённый зашифрованный диск. Права каталогов ролей 0700, файлов 0400. На хосте с SELinux настройте доступ к этим монтированиям.
 
@@ -76,14 +76,14 @@ bao operator init -key-shares=5 -key-threshold=3 \
 
 ```sh
 uv run --locked python ops/openbao/admin.py --ca "$TLS_DIR/ca.crt" setup --directory "$IDENTITIES_DIR"
-docker compose up --build -d --wait api worker
+docker compose up --build -d --wait api worker outbox
 docker compose ps -a
 curl -fsS http://127.0.0.1:8000/health
 ```
 
-Команда [setup](../ops/openbao/admin.py) работает только после ручного unseal. Она включает KV v2 на `kivora/`, Transit и AppRole, создаёт два неэкспортируемых ключа с `derived=true`, загружает [политики](../ops/openbao/policies), генерирует пароли БД и выдаёт четыре пары RoleID/SecretID. Сохраните выведенные SecretID accessor в журнале выдачи для последующего отзыва. Это идентификаторы, с которыми нельзя войти в OpenBao.
+Команда [setup](../ops/openbao/admin.py) работает только после ручного unseal. Она включает KV v2 на `kivora/`, Transit и AppRole, создаёт два неэкспортируемых ключа с `derived=true`, загружает [политики](../ops/openbao/policies), генерирует пароли БД, RabbitMQ, Redis и ключ для идентификаторов лимитов. Она выдаёт семь пар RoleID/SecretID. Сохраните выведенные SecretID accessor в журнале выдачи для последующего отзыва. Это идентификаторы, с которыми нельзя войти в OpenBao.
 
-Для частичного повтора используйте подкоманды `configure`, `seed-postgres` и `issue <роль>`. Первая применяет правила из репозитория, вторая создаёт только отсутствующие пароли с CAS 0, третья заменяет файлы конкретной роли. Для всех команд на сервере передавайте `--ca "$TLS_DIR/ca.crt"` до подкоманды, а для `setup` и `issue` ещё и `--directory "$IDENTITIES_DIR"` после неё. Флаг `--port` задаёт нестандартный порт. Для разработки по HTTP на loopback опустите `--ca`. По умолчанию файлы попадут в `secrets/openbao`.
+Для частичного повтора используйте подкоманды `configure`, `seed-postgres`, `seed-services` и `issue <роль>`. Первая применяет правила из репозитория, обе команды `seed` создают отсутствующие записи с CAS 0, последняя заменяет файлы конкретной роли. Для всех команд на сервере передавайте `--ca "$TLS_DIR/ca.crt"` до подкоманды, а для `setup` и `issue` ещё и `--directory "$IDENTITIES_DIR"` после неё. Флаг `--port` задаёт нестандартный порт. Для разработки по HTTP на loopback опустите `--ca`. По умолчанию файлы попадут в `secrets/openbao`.
 
 ### Полномочия оператора
 
@@ -122,13 +122,33 @@ unset initial_token
 
 | AppRole с префиксом `kivora-` | Права |
 | --- | --- |
-| `db` | Пять паролей PostgreSQL на время создания нового кластера |
+| `db` | Шесть паролей PostgreSQL на время создания нового кластера |
 | `migrate` | Только свой пароль. В PostgreSQL создаёт таблицы и назначает права |
-| `api` | Свой пароль, GitHub App, OAuth, webhook, шифрование обоими ключами и расшифровка GitHub |
-| `worker` | Свой пароль и приватный ключ GitHub App для installation token |
+| `api` | `postgres/api`, `redis/api`, `redis/rate-key`, GitHub App, OAuth, webhook, шифрование обоими ключами и расшифровка GitHub |
+| `worker` | `postgres/worker`, `rabbitmq/worker`, `redis/worker` и приватный ключ GitHub App для installation token |
 | `rewrap` | Свой пароль и rewrap двух ключей без расшифровки |
 | `connector` | Расшифровка пользовательских ключей интеграций. По умолчанию удостоверение не выпускается |
-| `outbox` | Только `postgres/outbox` и `rabbitmq/publisher`. Удостоверение выпускают при подключении издателя |
+| `outbox` | Только `postgres/outbox` и `rabbitmq/publisher` |
+| `rabbitmq` | Одноразовый процесс подготовки RabbitMQ. Читает только `rabbitmq/admin`, `rabbitmq/publisher` и `rabbitmq/worker` |
+| `redis` | Одноразовый процесс подготовки ACL. Читает только `redis/api` и `redis/worker` |
+
+```mermaid
+sequenceDiagram
+    participant O as Оператор
+    participant B as OpenBao
+    participant S as Процесс
+    participant D as Сервер БД или брокер
+    O->>B: Настроить KV, Transit и AppRole
+    O->>S: Смонтировать только RoleID и SecretID этой роли
+    S->>B: AppRole login
+    B-->>S: Короткоживущий токен
+    S->>B: Чтение разрешённого пути KV
+    B-->>S: Значение в памяти процесса
+    S->>D: Подключение под своей учётной записью
+    S->>B: Продление или отзыв токена
+```
+
+При запуске `rabbitmq-init` и `redis-init` создают файлы, содержащие только хеши паролей и параметры сервера. Для RabbitMQ применяются [импорт definitions](https://www.rabbitmq.com/docs/definitions) и [формат хеша RabbitMQ](https://www.rabbitmq.com/docs/passwords). Клиенты не получают файлы provisioning. Для чтения удостоверения и смены владельца нового файла одноразовые контейнеры работают от root внутри контейнера. Им не передают root-токен OpenBao. Эти сервисы зависят только от открытого OpenBao. После записи конфигурации процесс отзывает свой токен.
 
 У каждой роли своя директория, смонтированная только для чтения. Контейнеры не получают весь каталог `secrets/`. Не переносите удостоверения в образ или переменные окружения. При разнесении узлов доставляйте SecretID через защищённый канал с [response wrapping](https://openbao.org/docs/concepts/response-wrapping/), распаковывая его на целевом хосте. Для разных реплик выпускайте отдельные SecretID.
 
@@ -168,13 +188,41 @@ uv run --locked python ops/openbao/admin.py --user operator-name put github/webh
 
 | Путь относительно `kivora/` | Содержимое |
 | --- | --- |
-| `postgres/{postgres,migrate,api,worker,rewrap}` | Отдельные пароли СУБД |
+| `postgres/{postgres,migrate,api,worker,rewrap,outbox}` | Отдельные пароли СУБД |
 | `github/private-key`, `github/oauth`, `github/webhook` | PEM, OAuth client secret и секрет HMAC |
-| `redis/password`, `rabbitmq/publisher`, `rabbitmq/consumer` | Пароли отдельных учётных записей инфраструктуры |
+| `redis/api`, `redis/worker`, `redis/rate-key` | Пароли ACL и отдельный HMAC-ключ API |
+| `rabbitmq/publisher`, `rabbitmq/worker`, `rabbitmq/admin` | Пароли пользователей vhost `kivora` |
 | `jwt/signing`, `llm/system` | Ключ сервиса подписи и системный API key |
 | `oauth/<provider>`, `integrations/<provider>/<name>` | Секреты новых системных интеграций |
 
-Пути для будущих компонентов создают при подключении потребителя. Выдавайте право `read` на конкретный путь `kivora/data/…`. Сейчас очередь работает на PostgreSQL. Для входа пользователей используются сессионные cookie, для JWT GitHub — ключ приложения. Пользовательские API keys хранятся отдельно от системных.
+Пути для будущих компонентов создают при подключении потребителя. Выдавайте право `read` на конкретный путь `kivora/data/…`. Для входа пользователей используются сессионные cookie, для JWT GitHub — ключ приложения. Пользовательские API keys хранятся отдельно от системных.
+
+## Ротация RabbitMQ и Redis
+
+Понадобится оператор с правами чтения и записи конкретного пути KV. Политика повседневной работы `kivora-operations` этих прав не даёт. Запланируйте окно обслуживания, проверьте сохранность предыдущей версии и доступность AppRole одноразового сервиса. Остановите клиентов и обновите пароль вместе с серверной конфигурацией. Команда `rotate-service` читает текущую версию, создаёт случайное значение через CAS и выводит только номер версии. Старые соединения и файлы автоматически не меняются.
+
+Пример для publisher в локальном профиле. Для worker или admin меняется последний аргумент `rotate-service`. В production указывайте `--ca "$TLS_DIR/ca.crt"` перед подкомандой.
+
+```sh
+docker compose stop worker outbox
+uv run --locked python ops/openbao/admin.py rotate-service rabbitmq/publisher
+docker compose run --rm --no-deps rabbitmq-init
+docker compose restart rabbitmq
+docker compose up -d --wait worker outbox
+```
+
+Новая конфигурация загружается при перезапуске RabbitMQ с тем же томом. Проверьте готовность, вход новых клиентов и доставку тестового задания. Для Redis доступны `redis/api` и `redis/worker`.
+
+```sh
+docker compose stop api worker
+uv run --locked python ops/openbao/admin.py rotate-service redis/api
+docker compose run --rm --no-deps redis-init
+docker compose restart redis
+docker compose up -d --wait api worker
+curl -fsS http://127.0.0.1:8000/health/ready
+```
+
+Возобновляйте трафик после проверки входа. При ошибке оставьте клиентов остановленными, восстановите прежнее значение из версии KV в новую версию, повторите bootstrap и перезапуск. При компрометации выпустите ещё одно новое значение. Ротация `redis/rate-key` меняет все пространства ключей счётчиков. Планируйте её отдельно, одновременно перезапускайте все реплики API и учитывайте сброс лимитов. Перезапуск Redis также сбрасывает все текущие бюджеты.
 
 ## Ротация Transit
 
@@ -199,12 +247,12 @@ docker compose run --rm --no-deps rewrap credentials 2
 umask 077
 set +x
 mkdir -m 700 "$BACKUP_DIR"
-docker compose stop api worker
+docker compose stop api worker outbox
 docker compose exec -T db pg_dump -U postgres -Fc --no-owner --no-acl kivora > "$BACKUP_DIR/kivora.dump"
 read -rs backup_token
 BAO_TOKEN="$backup_token" bao operator raft snapshot save "$BACKUP_DIR/bao.snap"
 unset backup_token
-docker compose start api worker
+docker compose start api worker outbox
 ```
 
 Проверяйте коды завершения и регулярно восстанавливайте копии на изолированном стенде. Не запускайте на нём обработку входящих событий и фоновые обращения к реальному GitHub.
@@ -213,11 +261,11 @@ docker compose start api worker
 2. На активном изолированном узле с теми же ключами выполните `bao operator raft snapshot restore "$BACKUP_DIR/bao.snap"` с правами восстановления. На полностью новом диске сначала временно инициализируйте и откройте новый узел с защищёнными долями. Только при намеренной замене ключей на ключи из проверенного снимка используйте `restore -force`. Эта опция отключает проверку соответствия ключей. После восстановления понадобятся **исходные** доли от снимка и административный доступ из восстановленного состояния.
 3. Дождитесь выбора лидера, при необходимости проведите unseal. Проверьте политики, активные токены и актуальность SecretID. Снимок может вернуть ранее отозванные права. Повторите отзывы после даты снимка и выпустите новые пары. Не запускайте `seed-postgres` поверх восстановленной конфигурации.
 4. Восстановите PostgreSQL в пустую базу по инструкции ниже. При создании нового тома выпустите временную роль `db` и запустите только сервис БД. Проверьте совпадение паролей KV с состоянием сервера.
-5. Проверьте `alembic check`, `/health`, вход и расшифровку контрольной записи своего пространства без печати секрета. Верните трафик и воркеры после проверки. Утраченную версию Transit нельзя заменить созданием нового ключа с тем же именем.
+5. При восстановлении на новом брокере выполните [восстановление доставки](migrations.md#восстановление-доставки). Проверьте `alembic check`, `/health`, вход и расшифровку контрольной записи своего пространства без печати секрета. Верните трафик и воркеры после проверки. Утраченную версию Transit нельзя заменить созданием нового ключа с тем же именем.
 
 ## Переход с предыдущей версии
 
-Старая установка использовала общую роль БД. Инициализация официального образа PostgreSQL не создаёт новые роли в непустом томе. Для перехода используйте новый проект Compose и отдельный том. Прежний проект оставьте остановленным до сверки.
+Для установки с OpenBao и отдельными ролями PostgreSQL используйте [переход на RabbitMQ](migrations.md). Этот раздел описывает более раннюю установку, которая использовала общую роль БД. Инициализация официального образа PostgreSQL не создаёт новые роли в непустом томе. Для перехода используйте новый проект Compose и отдельный том. Прежний проект оставьте остановленным до сверки.
 
 1. В старой версии остановите API и воркер. Получите дамп с прежним владельцем БД. Для стандартной конфигурации команда выглядит так.
 
@@ -237,7 +285,7 @@ docker compose exec -T db pg_restore -U postgres -d kivora --no-owner --no-privi
 docker compose build migrate
 docker compose run --rm --no-deps migrate alembic upgrade head
 docker compose run --rm --no-deps migrate alembic check
-docker compose up -d --wait api worker
+docker compose up -d --wait api worker outbox
 ```
 
 4. Сверьте пользователей, пространства, проекты, привязки и историю. Миграция `adb416c9c41d` сбрасывает незавершённые переходы OAuth и десятиминутные каталоги выбора. Пользователи могут начать подключение заново. Если требуется возврат, остановите новый проект и используйте прежнюю копию до допуска записи. При наличии строк в `user_credentials` откат миграции блокируется во избежание потери данных.
