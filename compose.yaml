@@ -7,6 +7,10 @@ x-backend: &backend
     PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8000}
     FRONTEND_URL: ${FRONTEND_URL:-}
     SESSION_HOURS: ${SESSION_HOURS:-24}
+    RABBITMQ_HOST: rabbitmq
+    RABBITMQ_TIMEOUT: ${RABBITMQ_TIMEOUT:-5}
+    RABBITMQ_HEARTBEAT: ${RABBITMQ_HEARTBEAT:-30}
+    OUTBOX_POLL_SECONDS: ${OUTBOX_POLL_SECONDS:-1}
     WORKER_POLL_SECONDS: ${WORKER_POLL_SECONDS:-2}
     GITHUB_APP_ID: ${GITHUB_APP_ID:-0}
     GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
@@ -115,6 +119,24 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+
+  outbox:
+    <<: *backend
+    command: ["python", "-m", "kivora.outbox"]
+    stop_grace_period: 60s
+    depends_on: &messaging
+      migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ${IDENTITIES_DIR:-./secrets/openbao}/outbox:/run/identity:ro
+    networks: [default, secrets]
+    healthcheck: &process-health
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:9000/health/ready', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   worker:
     stop_signal: SIGINT

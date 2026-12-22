@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kivora.db import Sessions, now
+from kivora.events import record, reschedule
 from kivora.github.client import GitHubError
 from kivora.models import ACTIVE_JOB, Change, Repository, SyncJob
 
@@ -35,11 +36,13 @@ async def enqueue(db: AsyncSession, repository_id: UUID, trigger: str) -> SyncJo
         index_where=ACTIVE_JOB,
         set_={"rerun": SyncJob.status == "running"},
     )
-    return (
+    job = (
         await db.scalars(
             statement.returning(SyncJob), execution_options={"populate_existing": True}
         )
     ).one()
+    await record(db, job)
+    return job
 
 
 async def claim(sessions: Sessions) -> Claim | None:
@@ -107,6 +110,7 @@ async def fail(sessions: Sessions, task: Claim, error: GitHubError) -> None:
             if error.code == "rate_limited" and error.delay == 60:
                 delay = max(delay, 60 * 2 ** (job.attempts - 1))
             job.available_at = now() + timedelta(seconds=delay)
+            await reschedule(db, job)
         else:
             job.status = "failed"
             job.finished_at = now()
