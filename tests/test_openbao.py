@@ -126,3 +126,31 @@ async def test_provider_outage_blocks_health_and_webhook(client, provider, monke
     ):
         assert response.status_code == 503
         assert response.json() == {"detail": "secret_unavailable"}
+
+
+@pytest.mark.parametrize(
+    "failure, status", [(SecretUnavailable, "retrying"), (SecretDenied, "failed")]
+)
+async def test_worker_secret_failure(
+    app, sessions, repository, provider, monkeypatch, failure, status
+):
+    from sqlalchemy import select
+
+    from kivora.models import SyncJob
+    from kivora.worker import run_once
+
+    monkeypatch.setattr(provider, "read", AsyncMock(side_effect=failure()))
+    assert await run_once(sessions, app.state.github)
+    async with sessions() as db:
+        job = await db.scalar(select(SyncJob))
+        assert (job.status, job.error, job.lease_id) == (status, "secret_unavailable", None)
+
+
+async def test_no_env_fallback_or_world_readable_identity(identity, monkeypatch):
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", MARKER)
+    (identity / "secret-id").chmod(0o644)
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: pytest.fail("unexpected request"))
+    ) as http:
+        with pytest.raises(SecretDenied):
+            await OpenBao(http, identity, 0).read(SecretName.GITHUB_OAUTH)

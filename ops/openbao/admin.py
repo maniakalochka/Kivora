@@ -5,6 +5,7 @@ import os
 import secrets
 import ssl
 import sys
+from contextlib import contextmanager
 from getpass import getpass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -36,6 +37,15 @@ class Admin:
         if not response.is_success:
             raise SystemExit(f"OpenBao refused {path} (HTTP {response.status_code})")
         return response.json().get("data") if response.content else None
+
+    def setup(self, root):
+        roles = ("db", "migrate", "api", "worker")
+        if any((root / role / "secret-id").exists() for role in roles):
+            raise SystemExit("Identity already exists. Use issue to rotate individual roles.")
+        self.configure()
+        self.seed_postgres()
+        for role in roles:
+            print(f"{role} SecretID accessor:", self.issue(role, root))
 
     def configure(self):
         mounts = self.request("sys/mounts")
@@ -104,6 +114,21 @@ class Admin:
             os.replace(temp.name, directory / name)
         return data["secret_id_accessor"]
 
+    def revoke_sessions(self, role):
+        # This needs privileged accessor lookup. Restrict it to the incident operator.
+        count = 0
+        for accessor in self.request("auth/token/accessors?list=true")["keys"]:
+            body = {"accessor": accessor}
+            info = self.request("auth/token/lookup-accessor", body, missing_ok=True)
+            if (
+                info
+                and info.get("path") == "auth/approle/login"
+                and (info.get("meta") or {}).get("role_name") == f"kivora-{role}"
+            ):
+                self.request("auth/token/revoke-accessor", body)
+                count += 1
+        return count
+
     def revoke(self, role, accessor):
         self.request(
             f"auth/approle/role/kivora-{role}/secret-id-accessor/destroy",
@@ -111,11 +136,35 @@ class Admin:
         )
 
 
+@contextmanager
+def operator(client, username):
+    if username is None:
+        client.headers["Authorization"] = "Bearer " + getpass("Operator token: ")
+        yield Admin(client)
+        return
+
+    if not username.replace("-", "").isalnum():
+        raise SystemExit("Invalid username")
+    response = client.post(
+        f"auth/userpass/login/{username}", json={"password": getpass("Password: ")}
+    )
+    if not response.is_success:
+        raise SystemExit("Login failed")
+    client.headers["Authorization"] = "Bearer " + response.json()["auth"]["client_token"]
+    try:
+        yield Admin(client)
+    finally:
+        client.post("auth/token/revoke-self", json={}).raise_for_status()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8200)
     parser.add_argument("--ca", type=Path, help="use HTTPS and this CA certificate")
+    parser.add_argument("--user", help="authenticate with an existing OpenBao userpass account")
     commands = parser.add_subparsers(dest="command", required=True)
+    setup = commands.add_parser("setup", help="provision a new Kivora instance after manual unseal")
+    setup.add_argument("--directory", type=Path, default=Path("secrets/openbao"))
     commands.add_parser("configure")
     commands.add_parser("seed-postgres")
     issue = commands.add_parser("issue")
@@ -124,6 +173,8 @@ def main():
     revoke = commands.add_parser("revoke")
     revoke.add_argument("role", choices=ROLES)
     revoke.add_argument("accessor")
+    sessions = commands.add_parser("revoke-sessions")
+    sessions.add_argument("role", choices=ROLES)
     rotate = commands.add_parser("rotate")
     rotate.add_argument("key", choices=KEYS)
     put = commands.add_parser("put")
@@ -134,14 +185,18 @@ def main():
         raise SystemExit("Use an interactive terminal")
     os.umask(0o077)
     scheme = "https" if args.ca else "http"
-    with httpx.Client(
-        base_url=f"{scheme}://127.0.0.1:{args.port}/v1/",
-        verify=ssl.create_default_context(cafile=args.ca) if args.ca else True,
-        trust_env=False,
-        headers={"X-Vault-Token": getpass("Operator token: ")},
-    ) as client:
-        admin = Admin(client)
+    with (
+        httpx.Client(
+            timeout=15,
+            base_url=f"{scheme}://127.0.0.1:{args.port}/v1/",
+            verify=ssl.create_default_context(cafile=args.ca) if args.ca else True,
+            trust_env=False,
+        ) as client,
+        operator(client, args.user) as admin,
+    ):
         match args.command:
+            case "setup":
+                admin.setup(args.directory)
             case "configure":
                 admin.configure()
             case "seed-postgres":
@@ -150,6 +205,8 @@ def main():
                 print("SecretID accessor:", admin.issue(args.role, args.directory))
             case "revoke":
                 admin.revoke(args.role, args.accessor)
+            case "revoke-sessions":
+                print("Sessions revoked:", admin.revoke_sessions(args.role))
             case "rotate":
                 print("Current key version:", admin.rotate(args.key))
             case "put":

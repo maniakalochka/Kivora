@@ -1,0 +1,20 @@
+# Human operators only. Never attach this policy to a workload.
+path "auth/approle/role/kivora-api/role-id"                      { capabilities = ["read"] }
+path "auth/approle/role/kivora-api/secret-id"                    { capabilities = ["update"] }
+path "auth/approle/role/kivora-api/secret-id-accessor/destroy"   { capabilities = ["update"] }
+path "auth/approle/role/kivora-worker/role-id"                   { capabilities = ["read"] }
+path "auth/approle/role/kivora-worker/secret-id"                 { capabilities = ["update"] }
+path "auth/approle/role/kivora-worker/secret-id-accessor/destroy" { capabilities = ["update"] }
+path "auth/approle/role/kivora-migrate/role-id"                  { capabilities = ["read"] }
+path "auth/approle/role/kivora-migrate/secret-id"                { capabilities = ["update"] }
+path "auth/approle/role/kivora-migrate/secret-id-accessor/destroy" { capabilities = ["update"] }
+path "auth/approle/role/kivora-rewrap/role-id"                   { capabilities = ["read"] }
+path "auth/approle/role/kivora-rewrap/secret-id"                 { capabilities = ["update"] }
+path "auth/approle/role/kivora-rewrap/secret-id-accessor/destroy" { capabilities = ["update"] }
+path "kivora/data/github/private-key" { capabilities = ["create", "update"] }
+path "kivora/data/github/webhook"     { capabilities = ["create", "update"] }
+path "kivora/data/github/oauth"       { capabilities = ["create", "update"] }
+path "transit/keys/kivora-github/rotate"      { capabilities = ["update"] }
+path "transit/keys/kivora-credentials/rotate" { capabilities = ["update"] }
+path "transit/keys/kivora-github"             { capabilities = ["read"] }
+path "transit/keys/kivora-credentials"        { capabilities = ["read"] }
