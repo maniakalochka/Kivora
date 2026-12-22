@@ -22,6 +22,16 @@ services:
       BAO_CACERT: /run/ca.crt
     volumes:
       - ${TLS_DIR:?set TLS_DIR}/ca.crt:/run/ca.crt:ro
+  redis-init: *tls
+  redis:
+    command: ["redis-server", "/etc/redis/production.conf"]
+    volumes:
+      - ./ops/redis/production.conf:/etc/redis/production.conf:ro
+      - ${TLS_DIR:?set TLS_DIR}/ca.crt:/run/tls/ca.crt:ro
+      - ${TLS_DIR:?set TLS_DIR}/redis.crt:/run/tls/redis.crt:ro
+      - ${TLS_DIR:?set TLS_DIR}/redis.key:/run/tls/redis.key:ro
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --tls --cacert /run/tls/ca.crt -h redis -p 6380 ping | grep -q NOAUTH"]
   rabbitmq-init: *tls
   rabbitmq:
     volumes:

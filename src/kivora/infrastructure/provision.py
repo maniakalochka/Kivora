@@ -96,9 +96,21 @@ async def rabbitmq(provider: SecretProvider) -> None:
     await asyncio.to_thread(install, "definitions.json", json.dumps(definitions), 100)
 
 
+async def redis(provider: SecretProvider) -> None:
+    lines = ["user default off resetpass -@all"]
+    for name, rights in {
+        "api": "~kivora:v1:cache:* ~kivora:v1:limit:* +get +set +del +eval +time +hget +hset +pexpire",
+        "worker": "~kivora:v1:cache:* +del",
+    }.items():
+        password = await provider.read(SecretName("redis/" + name))
+        digest = hashlib.sha256(password.get_secret_value().encode()).hexdigest()
+        lines.append(f"user {name} on #{digest} -@all +ping {rights}")
+    await asyncio.to_thread(install, "users.acl", "\n".join(lines) + "\n", 999)
+
+
 async def main(role: str) -> None:
     async with openbao(Settings(), role) as provider:
-        await {"rabbitmq": rabbitmq}[role](provider)
+        await {"rabbitmq": rabbitmq, "redis": redis}[role](provider)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ ROLES = {
     "migrate": ["migrate"],
     "db": ["db"],
     "rewrap": ["rewrap"],
+    "redis": ["redis"],
     "rabbitmq": ["rabbitmq"],
     "outbox": ["outbox"],
     "connector": ["decrypt"],
@@ -40,7 +41,7 @@ class Admin:
         return response.json().get("data") if response.content else None
 
     def setup(self, root):
-        roles = ("db", "migrate", "api", "worker", "outbox", "rabbitmq")
+        roles = ("db", "migrate", "api", "worker", "outbox", "rabbitmq", "redis")
         if any((root / role / "secret-id").exists() for role in roles):
             raise SystemExit("Identity already exists. Use issue to rotate individual roles.")
         self.configure()
@@ -97,6 +98,7 @@ class Admin:
         self.seed(f"postgres/{role}" for role in POSTGRES)
 
     def seed_services(self):
+        self.seed(["redis/api", "redis/worker", "redis/rate-key"])
         self.seed(["rabbitmq/publisher", "rabbitmq/worker", "rabbitmq/admin"])
 
     def seed(self, names):
