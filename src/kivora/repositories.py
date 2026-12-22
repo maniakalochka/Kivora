@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, PositiveInt
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -13,6 +13,7 @@ from kivora.auth import Session, protect_write
 from kivora.db import DB, now
 from kivora.github.client import GitHubClient, GitHubError, parse
 from kivora.github.connect import RemoteRepo
+from kivora.limits import limit
 from kivora.models import Catalog, Installation, Project, Repository
 from kivora.secret_provider import Provider
 from kivora.sync.queue import enqueue
@@ -73,6 +74,7 @@ async def repositories(db: DB, project: ActiveProject) -> list[Repository]:
 
 @router.post("", response_model=list[RepositoryView])
 async def bind(
+    request: Request,
     body: Selection,
     db: DB,
     session: Session,
@@ -81,6 +83,7 @@ async def bind(
     gh: GitHubClient,
     provider: Provider,
 ) -> list[Repository]:
+    await limit(request, "bind", session.user_id)
     catalog = await db.scalar(
         select(Catalog).where(
             Catalog.workspace_id == owner.workspace_id,

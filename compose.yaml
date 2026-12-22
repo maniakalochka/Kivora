@@ -7,6 +7,8 @@ x-backend: &backend
     PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8000}
     FRONTEND_URL: ${FRONTEND_URL:-}
     SESSION_HOURS: ${SESSION_HOURS:-24}
+    FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS:-}"
+    RATE_LIMITS: '${RATE_LIMITS:-{}}'
     REDIS_HOST: redis
     REDIS_TIMEOUT: ${REDIS_TIMEOUT:-0.5}
     REDIS_CONNECTIONS: ${REDIS_CONNECTIONS:-32}
@@ -152,7 +154,7 @@ services:
       - ${IDENTITIES_DIR:-./secrets/openbao}/api:/run/identity:ro
     networks: [default, secrets]
     healthcheck:
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready', timeout=2)"]
       interval: 5s
       timeout: 3s
       retries: 12

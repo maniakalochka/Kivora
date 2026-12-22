@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from kivora.limits import Limits
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
@@ -26,6 +28,7 @@ class Settings(BaseSettings):
     github_app_id: int = 0
     github_client_id: str = ""
     github_api_version: str = "2026-03-10"
+    rate_limits: Limits = Field(default_factory=Limits)
     redis_host: str = "127.0.0.1"
     redis_port: int | None = Field(None, ge=1, le=65535)
     redis_timeout: float = Field(0.5, gt=0, le=5)

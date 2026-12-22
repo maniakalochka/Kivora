@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -94,6 +95,7 @@ def provider(key):
                     SecretName.GITHUB_OAUTH: "oauth-test",
                     SecretName.GITHUB_WEBHOOK: "webhook-test",
                     SecretName.GITHUB_KEY: pem,
+                    SecretName.RATE_KEY: "test-rate-key",
                     SecretName.API_DB: "test",
                 }[name]
             )
@@ -103,7 +105,10 @@ def provider(key):
 
 @pytest.fixture
 async def app(settings, sessions, provider):
-    app = create_app(settings, sessions, provider)
+    store = AsyncMock()
+    store.evaluate.return_value = 0
+    store.get.return_value = None
+    app = create_app(settings, sessions, provider, store)
     async with app.router.lifespan_context(app):
         yield app
 
