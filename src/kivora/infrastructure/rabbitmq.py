@@ -60,9 +60,10 @@ class RabbitPublisher:
             correlation_id=str(event.job_id),
             delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
         )
-        result = await self.exchange.publish(
-            message, routing_key=event.event_type, mandatory=True, timeout=self.timeout
-        )
+        async with asyncio.timeout(self.timeout):
+            result = await self.exchange.publish(
+                message, routing_key=event.event_type, mandatory=True, timeout=self.timeout
+            )
         if not isinstance(result, Basic.Ack):
             raise RuntimeError("unconfirmed")
 

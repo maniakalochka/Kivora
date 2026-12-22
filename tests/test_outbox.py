@@ -55,3 +55,37 @@ async def test_confirm_gap_and_concurrency(repository, sessions):
     assert await dispatch(sessions, publisher)
     assert seen[0] == seen[1] == SyncRequested.model_validate_json(seen[1].model_dump_json())
     assert not await dispatch(sessions, publisher)
+
+
+async def test_early_redelivery_preserves_recovery_after_worker_crash(repository, sessions):
+    from datetime import timedelta
+
+    from kivora.events import Outcome
+    from kivora.sync.queue import claim
+    from tests.sync_helpers import latest
+
+    event = await latest(sessions)
+    publisher = AsyncMock()
+    assert await dispatch(sessions, publisher)
+    task = await claim(sessions, event)
+    assert await claim(sessions, event) == Outcome.DEFERRED
+    async with sessions.begin() as db:
+        row = await db.get(Outbox, event.event_id)
+        job = await db.get(SyncJob, event.job_id)
+        assert row.available_at == job.lease_until and row.published_at is None
+        job.lease_until = row.available_at = now() - timedelta(seconds=1)
+    assert await dispatch(sessions, publisher)
+    replacement = await claim(sessions, publisher.publish.call_args.args[0])
+    assert replacement.job_id == task.job_id and replacement.lease_id != task.lease_id
+
+
+async def test_malformed_delivery_cannot_expose_payload(caplog):
+    from kivora.infrastructure.rabbitmq import deliver
+
+    message = AsyncMock()
+    message.body = b'{"token":"do-not-log"}'
+    handler = AsyncMock()
+    await deliver(message, handler)
+    handler.assert_not_awaited()
+    message.reject.assert_awaited_once_with(requeue=False)
+    assert "do-not-log" not in caplog.text

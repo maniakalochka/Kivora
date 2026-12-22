@@ -66,10 +66,10 @@ class JobHistory:
                     raw = await self.store.get(key)
                     if raw:
                         try:
-                            items = page.validate_json(raw)
+                            items = page.validate_json(raw) if len(raw) <= MAX_BYTES else []
                             if (
-                                len(raw) <= MAX_BYTES
-                                and items
+                                items
+                                and len(items) <= limit
                                 and items[0].id == version[0]
                                 and all(j.repository_id == repo.id for j in items)
                             ):

@@ -42,7 +42,11 @@ def engine_for(settings: Settings, provider: SecretProvider, role: str) -> Async
         database=settings.db_name,
     )
     return create_async_engine(
-        url, connect_args={"password": password}, hide_parameters=True, pool_pre_ping=True
+        url,
+        connect_args={"password": password, "timeout": 3},
+        pool_timeout=3,
+        hide_parameters=True,
+        pool_pre_ping=True,
     )
 
 
