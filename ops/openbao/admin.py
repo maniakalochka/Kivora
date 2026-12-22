@@ -19,10 +19,11 @@ ROLES = {
     "migrate": ["migrate"],
     "db": ["db"],
     "rewrap": ["rewrap"],
+    "rabbitmq": ["rabbitmq"],
     "outbox": ["outbox"],
     "connector": ["decrypt"],
 }
-POSTGRES = ("postgres", "api", "worker", "migrate", "rewrap")
+POSTGRES = ("postgres", "api", "worker", "migrate", "rewrap", "outbox")
 KEYS = ("kivora-github", "kivora-credentials")
 
 
@@ -39,11 +40,12 @@ class Admin:
         return response.json().get("data") if response.content else None
 
     def setup(self, root):
-        roles = ("db", "migrate", "api", "worker")
+        roles = ("db", "migrate", "api", "worker", "outbox", "rabbitmq")
         if any((root / role / "secret-id").exists() for role in roles):
             raise SystemExit("Identity already exists. Use issue to rotate individual roles.")
         self.configure()
         self.seed_postgres()
+        self.seed_services()
         for role in roles:
             print(f"{role} SecretID accessor:", self.issue(role, root))
 
@@ -92,8 +94,14 @@ class Admin:
         return self.request(f"transit/keys/{key}")["latest_version"]
 
     def seed_postgres(self):
-        for role in POSTGRES:
-            path = f"kivora/data/postgres/{role}"
+        self.seed(f"postgres/{role}" for role in POSTGRES)
+
+    def seed_services(self):
+        self.seed(["rabbitmq/publisher", "rabbitmq/worker", "rabbitmq/admin"])
+
+    def seed(self, names):
+        for name in names:
+            path = f"kivora/data/{name}"
             if self.request(path, missing_ok=True) is None:
                 self.request(
                     path, {"data": {"value": secrets.token_urlsafe(36)}, "options": {"cas": 0}}
@@ -167,6 +175,7 @@ def main():
     setup.add_argument("--directory", type=Path, default=Path("secrets/openbao"))
     commands.add_parser("configure")
     commands.add_parser("seed-postgres")
+    commands.add_parser("seed-services")
     issue = commands.add_parser("issue")
     issue.add_argument("role", choices=ROLES)
     issue.add_argument("--directory", type=Path, default=Path("secrets/openbao"))
@@ -199,6 +208,8 @@ def main():
                 admin.setup(args.directory)
             case "configure":
                 admin.configure()
+            case "seed-services":
+                admin.seed_services()
             case "seed-postgres":
                 admin.seed_postgres()
             case "issue":
