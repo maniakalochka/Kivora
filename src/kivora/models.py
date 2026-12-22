@@ -242,3 +242,14 @@ class Outbox(Base):
     published_at: Mapped[datetime | None]
     attempts: Mapped[int] = mapped_column(default=0)
     last_error: Mapped[str | None]
+
+
+class SyncRequest(Base):
+    """The operation is implicit in the table. Manual sync has no request body."""
+
+    __tablename__ = "sync_requests"
+    workspace_id: Mapped[UUID] = mapped_column(ForeignKey("workspaces.id"), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    key: Mapped[UUID] = mapped_column(primary_key=True)
+    request_hash: Mapped[str]
+    job_id: Mapped[UUID] = mapped_column(ForeignKey("sync_jobs.id"))
